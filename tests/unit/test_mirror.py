@@ -137,9 +137,13 @@ def test_ion_types_and_variant_names():
     assert variant_tag() == "" and variant_tag(["y", "b"]) == ""
     assert variant_tag(["c", "z"], losses=True) == "cz_losses"
     assert ion_types_label(["z", "c"]) == "c/z"
-    assert ion_label("y3-H2O1++") == "y3-H2O++"
-    assert ion_label("b8-H3N1+") == "b8-NH3+"
-    assert ion_label("y12+") == "y12+"
+    assert ion_label("y3-H2O1++") == "y₃-H₂O²⁺"
+    assert ion_label("b8-H3N1+") == "b₈-NH₃⁺"
+    assert ion_label("y12+") == "y₁₂⁺"
+    assert ion_label("a2+++") == "a₂³⁺"
+    assert ion_label("y4-C1H4O1S1+") == "y₄-CH₄OS⁺"
+    # Anything else is left as it is
+    assert ion_label("[M+H]+") == "[M+H]+"
 
 
 def test_other_ion_types_and_losses():
@@ -179,8 +183,8 @@ def test_ensure_mirror_input_keeps_one_cache_per_choice(tmp_path):
     default, _ = ensure_mirror_input(paths, id_paths)
     other, rebuilt = ensure_mirror_input(paths, id_paths, ion_types=["a", "x"], losses=True)
     assert rebuilt
-    assert default["mirror"].name == "mirror.parquet"
-    assert other["mirror"].name == "mirror_ax_losses.parquet"
-    assert other["summary"].name == "mirror_summary_ax_losses.parquet"
+    assert default["mirror"].name == "mirror_v2.parquet"
+    assert other["mirror"].name == "mirror_v2_ax_losses.parquet"
+    assert other["summary"].name == "mirror_summary_v2_ax_losses.parquet"
     _, rebuilt = ensure_mirror_input(paths, id_paths, ion_types=["x", "a"], losses=True)
     assert not rebuilt

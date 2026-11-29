@@ -10,14 +10,16 @@ parquet file that the Insight MirrorPlot reads:
 - experimental rows (top half): ``mirror_top_id`` = id_idx, ``mirror_bottom_id`` = -1
 - theoretical rows (bottom half): ``mirror_top_id`` = -1, ``mirror_bottom_id`` = id_idx
 
-``matched`` marks annotated peaks and ``label`` holds the ion names. Theoretical
+``matched`` marks annotated peaks and ``label`` holds the ion names, written with
+subscript positions and superscript charges (``y₃-H₂O²⁺``). Theoretical
 intensities are scaled to the base peak of the experimental spectrum so both halves
 share one axis. A second, small file holds the matched / total ion counts per ID
 (ladder ions only; matched neutral-loss ions are counted apart).
 
 Each choice of ion types and losses is cached in files of its own, so switching back is
-instant; the default (b/y, no losses) keeps the names ``mirror.parquet`` and
-``mirror_summary.parquet``.
+instant; the default (b/y, no losses) is ``mirror_v2.parquet`` and
+``mirror_summary_v2.parquet``. The ``_v2`` names leave caches with the earlier plain
+labels (``y3++``) behind, so they are written again.
 """
 
 import re
@@ -67,10 +69,29 @@ def variant_tag(ion_types: Optional[Iterable[str]] = None, losses: bool = False)
     return "".join(ions) + ("_losses" if losses else "")
 
 
+_SUBSCRIPT = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
+_SUPERSCRIPT = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+
+
 def ion_label(name: str) -> str:
-    """A readable ion name: ``y3-H2O1++`` becomes ``y3-H2O++``, ``b8-H3N1+`` ``b8-NH3+``."""
-    name = re.sub(r"([A-Z][a-z]?)1(?!\d)", r"\1", name)
-    return name.replace("-H3N", "-NH3")
+    """A readable ion name: ``y3-H2O1++`` becomes ``y₃-H₂O²⁺``, ``b8-H3N1+`` ``b₈-NH₃⁺``.
+
+    The position and the atom counts of a loss are subscripts, the charge a
+    superscript (``⁺`` alone for 1+).
+    """
+    match = re.fullmatch(r"([a-z])(\d+)(.*?)(\++)", name)
+    if not match:
+        return name
+    ion, position, loss, plus = match.groups()
+    loss = re.sub(r"([A-Z][a-z]?)1(?!\d)", r"\1", loss).replace("-H3N", "-NH3")
+    charge = len(plus)
+    return (
+        ion
+        + position.translate(_SUBSCRIPT)
+        + loss.translate(_SUBSCRIPT)
+        + (str(charge).translate(_SUPERSCRIPT) if charge > 1 else "")
+        + "⁺"
+    )
 
 
 def ion_types_label(ion_types: Optional[Iterable[str]] = None) -> str:
@@ -86,8 +107,8 @@ def get_mirror_paths(
     tag = variant_tag(ion_types, losses)
     suffix = f"_{tag}" if tag else ""
     return {
-        "mirror": components_dir / f"mirror{suffix}.parquet",
-        "summary": components_dir / f"mirror_summary{suffix}.parquet",
+        "mirror": components_dir / f"mirror_v2{suffix}.parquet",
+        "summary": components_dir / f"mirror_summary_v2{suffix}.parquet",
     }
 
 
