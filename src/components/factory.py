@@ -1,6 +1,6 @@
 """Factory for creating visualization components.
 
-This module creates Table, LinePlot, Heatmap, and SequenceView components
+This module creates Table, LinePlot, PeakMap (a Heatmap with a 3D view), and SequenceView components
 using the openms_insight patterns including cache reconstruction and
 LinePlot.from_sequence_view() for linked annotated spectrum display.
 """
@@ -9,12 +9,16 @@ from pathlib import Path
 from typing import Dict, Optional, Any
 
 import polars as pl
-from openms_insight import Table, LinePlot, Heatmap, SequenceView, MirrorPlot, SeriesPlot
+from openms_insight import Table, LinePlot, PeakMap, SequenceView, MirrorPlot, SeriesPlot
 from src.common.plot_style import spectrum_styling
 
 # Identifier the viewer keeps equal to "identification" for the mirror's bottom half.
 # MirrorPlot needs disjoint identifiers for its two halves.
 MIRROR_BOTTOM_IDENTIFIER = "mirror_identification"
+
+# Cache id of the peak map; caches of the 2D-only Heatmap ("peaks_heatmap") are
+# not reused, so the 3D drawing is there for every file
+PEAK_MAP = "peaks_peak_map"
 
 # openms-insight 0.4.0 calls _get_render_key() on every rendered component, but
 # SequenceView does not subclass BaseComponent and lacks it, so rendering it raises
@@ -167,12 +171,13 @@ def create_ms_components(
         styling=spectrum_styling(),
     )
 
-    # Heatmap - data_path triggers subprocess preprocessing for memory efficiency
+    # Peak map: a Heatmap whose toolbar also draws the zoomed points in 3D;
+    # data_path triggers subprocess preprocessing for memory efficiency
     heatmap_filters = {"im_dimension": "im_id"} if use_im_filter else None
     categorical_filters = ["im_dimension"] if use_im_filter else None
 
-    heatmap = Heatmap(
-        cache_id=f"{prefix}peaks_heatmap",
+    heatmap = PeakMap(
+        cache_id=f"{prefix}{PEAK_MAP}",
         data_path=str(paths["heatmap_input"]),
         cache_path=cache_path,
         filters=heatmap_filters,
@@ -186,6 +191,7 @@ def create_ms_components(
         y_label="m/z",
         min_points=20000,
         colorscale="Portland",
+        z_label="Intensity",
     )
 
     return {
@@ -484,7 +490,7 @@ def reconstruct_ms_components(
     spectra_table = Table(cache_id=f"{prefix}spectra_table", cache_path=cache_path)
     peaks_table = Table(cache_id=f"{prefix}peaks_table", cache_path=cache_path)
     spectrum_plot = LinePlot(cache_id=f"{prefix}spectrum_plot", cache_path=cache_path)
-    heatmap = Heatmap(cache_id=f"{prefix}peaks_heatmap", cache_path=cache_path)
+    heatmap = PeakMap(cache_id=f"{prefix}{PEAK_MAP}", cache_path=cache_path)
 
     return {
         "im_table": im_table,
