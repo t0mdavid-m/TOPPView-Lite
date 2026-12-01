@@ -188,6 +188,41 @@ def ensure_chromatogram_input(paths: dict, im_info: Optional[dict] = None) -> No
     create_chromatogram_input(paths, im_info)
 
 
+def faims_cvs(im_info: dict) -> list:
+    """The compensation voltages of a FAIMS file with more than one, in im_id order."""
+    if not im_info or im_info.get("type") != "faims":
+        return []
+    values = [float(v) for v in im_info.get("unique_values", [])]
+    return values if len(values) > 1 else []
+
+
+def faims_peak_map_paths(paths: dict, im_info: dict) -> list:
+    """One peak map input per compensation voltage, next to the peak map's own."""
+    folder = Path(paths["heatmap_input"]).parent
+    return [folder / f"faims_peak_map_{i}.parquet" for i in range(len(faims_cvs(im_info)))]
+
+
+def ensure_faims_peak_map_inputs(paths: dict, im_info: dict) -> list:
+    """Write the peaks of each compensation voltage apart, from the peak map input.
+
+    Returns the paths in im_id order. A file is written again when the peak map
+    input is newer than it; the ``im_id`` column is left out.
+    """
+    source = Path(paths["heatmap_input"])
+    targets = faims_peak_map_paths(paths, im_info)
+    for im_id, target in enumerate(targets):
+        if target.exists() and target.stat().st_mtime >= source.stat().st_mtime:
+            continue
+        (
+            pl.scan_parquet(source)
+            .filter(pl.col("im_id") == im_id)
+            .drop("im_id")
+            .collect()
+            .write_parquet(target)
+        )
+    return targets
+
+
 def create_spectra_table_with_ids(
     paths: dict,
     id_df: pl.DataFrame,

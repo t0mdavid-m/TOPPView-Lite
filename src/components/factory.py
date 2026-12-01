@@ -197,6 +197,46 @@ def create_ms_components(
     }
 
 
+def faims_cv_label(cv: float) -> str:
+    """How a compensation voltage is named on the page, e.g. ``CV -40 V``."""
+    return f"CV {cv:g} V"
+
+
+def create_faims_peak_maps(
+    input_paths: list,
+    cvs: list,
+    cache_path: str,
+    file_id: str = "",
+) -> list:
+    """One peak map per FAIMS compensation voltage, as ``(cv, Heatmap)`` in im_id order.
+
+    The maps share the peak map's zoom, so a zoom in one of them, or in the
+    peak map, shows the same region in all. A click on a peak selects its
+    spectrum, as in the peak map.
+    """
+    prefix = f"{file_id}_" if file_id else ""
+    maps = []
+    for im_id, (cv, data_path) in enumerate(zip(cvs, input_paths)):
+        maps.append((
+            cv,
+            Heatmap(
+                cache_id=f"{prefix}faims_peak_map_{im_id}",
+                data_path=str(data_path),
+                cache_path=cache_path,
+                x_column="retention_time",
+                y_column="mass",
+                intensity_column="intensity",
+                interactivity={"spectrum": "scan_id", "peak": "peak_id"},
+                title=faims_cv_label(cv),
+                x_label="Retention Time (min)",
+                y_label="m/z",
+                min_points=20000,
+                colorscale="Portland",
+            ),
+        ))
+    return maps
+
+
 def create_id_components(
     paths: dict,
     id_paths: dict,
