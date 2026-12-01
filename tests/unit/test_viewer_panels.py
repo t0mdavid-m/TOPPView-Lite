@@ -24,6 +24,24 @@ def test_editor_catalog_says_when_a_component_shows():
     assert labels["peak_map"] == "Peak map"
     assert "idXML" in labels["id_table"]
     assert "featureXML" in labels["features"]
+    assert "FAIMS" in labels["faims_peak_maps"]
+
+
+def test_peak_map_per_cv_only_for_faims_with_several_cvs():
+    from pathlib import Path
+    from src.components.viewer_panels import ViewerContext, available_catalog
+
+    def names(im_info):
+        ctx = ViewerContext(
+            workspace=Path("."), selected_file=Path("run.mzML"), paths={}, im_info=im_info,
+            file_id="run", cache_path="", state_manager=None, ms_components={},
+        )
+        return {c["name"] for c in available_catalog(ctx)}
+
+    faims = {"type": "faims", "unique_values": [-40.0, -55.0, -70.0], "num_dimensions": 3}
+    assert "faims_peak_maps" in names(faims)
+    assert "faims_peak_maps" not in names({"type": "faims", "unique_values": [-40.0]})
+    assert "faims_peak_maps" not in names({"type": "none"})
 
 
 def test_each_experiment_has_its_own_keys():

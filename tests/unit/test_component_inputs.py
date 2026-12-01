@@ -330,3 +330,54 @@ class TestChromatogramInput:
     def test_create_component_inputs_writes_chromatogram(self, populated_cache):
         create_component_inputs(populated_cache)
         assert populated_cache["chromatogram"].exists()
+
+
+class TestFaimsPeakMapInputs:
+    """The peaks of each FAIMS compensation voltage, written apart."""
+
+    def test_only_files_with_several_cvs_get_maps(self, sample_im_info_faims, sample_im_info_none):
+        from src.preprocessing.component_inputs import faims_cvs
+
+        assert faims_cvs(sample_im_info_faims) == [-35.0, -45.0, -55.0]
+        assert faims_cvs(sample_im_info_none) == []
+        assert faims_cvs({"type": "faims", "unique_values": [-40.0]}) == []
+        assert faims_cvs({"type": "tims", "unique_values": [0.8, 1.2]}) == []
+
+    def test_each_cv_gets_its_peaks(self, temp_cache_paths, sample_im_info_faims):
+        from src.preprocessing.component_inputs import ensure_faims_peak_map_inputs
+
+        pl.DataFrame({
+            "peak_id": [0, 1, 2, 3, 4],
+            "scan_id": [1, 1, 2, 3, 3],
+            "retention_time": [1.0, 1.0, 1.1, 1.2, 1.2],
+            "mass": [400.0, 500.0, 450.0, 600.0, 700.0],
+            "intensity": [10.0, 20.0, 30.0, 40.0, 50.0],
+            "im_id": [0, 0, 1, 2, 2],
+        }).write_parquet(temp_cache_paths["heatmap_input"])
+
+        paths = ensure_faims_peak_map_inputs(temp_cache_paths, sample_im_info_faims)
+
+        assert len(paths) == 3
+        frames = [pl.read_parquet(p) for p in paths]
+        assert [f["peak_id"].to_list() for f in frames] == [[0, 1], [2], [3, 4]]
+        assert all("im_id" not in f.columns for f in frames)
+
+    def test_rewritten_when_the_peak_map_input_is_newer(self, temp_cache_paths, sample_im_info_faims):
+        import os
+        from src.preprocessing.component_inputs import ensure_faims_peak_map_inputs
+
+        source = temp_cache_paths["heatmap_input"]
+        frame = pl.DataFrame({
+            "peak_id": [0], "scan_id": [1], "retention_time": [1.0],
+            "mass": [400.0], "intensity": [10.0], "im_id": [1],
+        })
+        frame.write_parquet(source)
+        first = ensure_faims_peak_map_inputs(temp_cache_paths, sample_im_info_faims)
+        assert pl.read_parquet(first[1]).height == 1
+
+        frame.with_columns(pl.lit(0).alias("im_id")).write_parquet(source)
+        later = first[1].stat().st_mtime + 10
+        os.utime(source, (later, later))
+        again = ensure_faims_peak_map_inputs(temp_cache_paths, sample_im_info_faims)
+        assert pl.read_parquet(again[0]).height == 1
+        assert pl.read_parquet(again[1]).height == 0
