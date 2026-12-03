@@ -302,3 +302,59 @@ class TestReconstructIdComponents:
         # Check SequenceView
         sv_call = mock_sv.call_args
         assert "myfile_sequence_view" in sv_call.kwargs.get('cache_id', '')
+
+
+class TestSpectraTableFilters:
+    """Filter options of the spectra tables."""
+
+    def test_presets_keep_ms1_and_fragment_spectra(self):
+        from src.components.factory import spectra_table_filters
+
+        options = spectra_table_filters(with_ids=False)
+        presets = {p["id"]: p for p in options["filter_presets"]}
+        assert presets["ms1"]["column"] == "ms_level"
+        assert (presets["ms1"]["op"], presets["ms1"]["value"]) == ("==", 1)
+        assert (presets["msn"]["op"], presets["msn"]["value"]) == (">=", 2)
+        assert "identified" not in presets
+        assert set(options["numeric_filters"]) == {"retention_time", "precursor_mz", "num_peaks"}
+        assert options["search"] == ["name"]
+
+    def test_identified_preset_only_with_ids(self):
+        from src.components.factory import spectra_table_filters
+
+        options = spectra_table_filters(with_ids=True)
+        presets = {p["id"]: p for p in options["filter_presets"]}
+        assert (presets["identified"]["column"], presets["identified"]["op"]) == ("num_ids", ">=")
+        assert "num_ids" in options["numeric_filters"]
+
+    def test_options_accepted_by_installed_table(self):
+        """The installed openms-insight validates the options without error."""
+        from openms_insight import Table
+        from src.components.factory import _table_accepts, spectra_table_filters
+
+        if not _table_accepts("filter_presets"):
+            pytest.skip("openms-insight older than 0.7.6")
+        from openms_insight.core.filter_presets import normalize_filter_presets
+
+        normalized = normalize_filter_presets(spectra_table_filters(True)["filter_presets"])
+        assert [p["id"] for p in normalized] == ["ms1", "msn", "identified"]
+
+    def test_no_options_for_older_insight(self, monkeypatch):
+        from src.components import factory
+
+        monkeypatch.setattr(factory, "_table_accepts", lambda name: False)
+        assert factory.spectra_table_filters(True) == {}
+
+    @patch('src.components.factory.Table')
+    @patch('src.components.factory.LinePlot')
+    @patch('src.components.factory.Heatmap')
+    def test_ms_spectra_table_gets_filters_and_new_cache_id(self, mock_heatmap, mock_lineplot, mock_table, populated_cache, sample_im_info_none):
+        from src.components.factory import create_ms_components, spectra_table_filters
+        from src.preprocessing.component_inputs import create_component_inputs
+
+        create_component_inputs(populated_cache)
+        create_ms_components(populated_cache, sample_im_info_none, file_id="f")
+        call = next(c for c in mock_table.call_args_list
+                    if c.kwargs.get("cache_id") == "f_spectra_table_v4")
+        for key, value in spectra_table_filters(False).items():
+            assert call.kwargs[key] == value
