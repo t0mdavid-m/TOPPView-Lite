@@ -22,6 +22,7 @@ from src.components.factory import (
     create_feature_table,
     create_mirror_plot,
 )
+from src.components.feature_zoom import PEAK_MAP_ZOOM, feature_zoom
 from src.components.tool_panel import console_panel, operation_panel
 from src.export import export_table_selection, filtered_output_path, peak_window
 from src.preprocessing import ensure_chromatogram_input
@@ -259,7 +260,7 @@ def id_table(ctx: ViewerContext) -> None:
 
 def features(ctx: ViewerContext) -> None:
     """Features of the featureXML named like the mzML. A click shows the MS1
-    spectrum at the feature's apex."""
+    spectrum at the feature's apex and zooms the peak map to the feature."""
     featurexml_path = ctx.featurexml_path
     state_manager = ctx.state_manager
     feature_paths = get_feature_cache_paths(ctx.workspace, featurexml_path)
@@ -272,26 +273,36 @@ def features(ctx: ViewerContext) -> None:
     )
     st.caption(
         f"Features from {featurexml_path.name}. Click a feature to show the MS1 "
-        "spectrum at its apex."
+        "spectrum at its apex and zoom the peak map to it (double-click the peak "
+        "map for the full view)."
     )
     table(key=f"{ctx.file_key}_feature_table", state_manager=state_manager, height=350)
 
-    # A newly clicked feature shows the MS1 spectrum at its apex
+    # A newly clicked feature shows the MS1 spectrum at its apex and zooms the
+    # peak map to its bounding box
     selected_feature = state_manager.get_selection("feature")
     applied_key = f"viewer_applied_feature_{ctx.file_key}"
     if selected_feature is not None and st.session_state.get(applied_key) != selected_feature:
         st.session_state[applied_key] = selected_feature
-        apex = (
+        rows = (
             pl.scan_parquet(feature_paths["features"])
             .filter(pl.col("feature_id") == selected_feature)
-            .select("apex_scan_id")
             .collect()
         )
-        if apex.height and apex["apex_scan_id"][0] > 0:
-            state_manager.set_selection("spectrum", int(apex["apex_scan_id"][0]))
-            state_manager.clear_selection("peak")
-            state_manager.clear_selection("identification")
-            st.rerun()
+        if rows.height:
+            row = rows.row(0, named=True)
+            changed = False
+            zoom = feature_zoom(row)
+            if zoom is not None:
+                state_manager.set_selection(PEAK_MAP_ZOOM, zoom)
+                changed = True
+            if (row.get("apex_scan_id") or 0) > 0:
+                state_manager.set_selection("spectrum", int(row["apex_scan_id"]))
+                state_manager.clear_selection("peak")
+                state_manager.clear_selection("identification")
+                changed = True
+            if changed:
+                st.rerun()
 
 
 def tools(ctx: ViewerContext) -> None:
