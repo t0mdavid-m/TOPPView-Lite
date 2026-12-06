@@ -37,6 +37,7 @@ from src.preprocessing.mirror import (
     ensure_mirror_input,
     ion_types_label,
     normalize_ion_types,
+    search_tolerance,
     variant_tag,
 )
 
@@ -214,7 +215,7 @@ def spectrum(ctx: ViewerContext) -> None:
         return
 
     state_manager = ctx.state_manager
-    ion_col, loss_col = st.columns([3, 1], vertical_alignment="center")
+    ion_col, tol_col, unit_col, loss_col = st.columns([3, 1.2, 1, 1.4], vertical_alignment="bottom")
     with ion_col:
         ion_types = st.segmented_control(
             "Ion types",
@@ -224,6 +225,32 @@ def spectrum(ctx: ViewerContext) -> None:
             key=ctx.key("viewer_mirror_ion_types"),
             help="Ion types of the theoretical spectrum.",
         )
+    search_value, search_ppm = search_tolerance(ctx.search_params)
+    with unit_col:
+        unit = st.segmented_control(
+            "Unit",
+            ["Da", "ppm"],
+            default="ppm" if search_ppm else "Da",
+            key=ctx.key("viewer_mirror_tolerance_unit"),
+            label_visibility="hidden",
+        )
+    ppm = (unit or ("ppm" if search_ppm else "Da")) == "ppm"
+    low, high = (0.1, 100.0) if ppm else (0.0001, 2.0)
+    start = search_value if ppm == search_ppm else (10.0 if ppm else 0.05)
+    with tol_col:
+        value = st.number_input(
+            "Tolerance",
+            min_value=low,
+            max_value=high,
+            value=min(max(start, low), high),
+            step=0.01 if not ppm else 1.0,
+            format="%.3f" if not ppm else "%.1f",
+            key=ctx.key(f"viewer_mirror_tolerance_{'ppm' if ppm else 'da'}"),
+            help="Fragment mass tolerance within which a theoretical ion matches a peak. "
+            "Starts at the search's own "
+            f"({search_value:g} {'ppm' if search_ppm else 'Da'}).",
+        )
+    tolerance = None if (float(value), ppm) == (search_value, search_ppm) else (float(value), ppm)
     with loss_col:
         losses = st.toggle(
             "Neutral losses",
@@ -237,9 +264,15 @@ def spectrum(ctx: ViewerContext) -> None:
         return
     ions = ion_types_label(ion_types)
 
-    mirror_key = f"viewer_mirror_{ctx.file_key}_{variant_tag(ion_types, losses) or 'by'}"
+    tag = variant_tag(ion_types, losses, tolerance) or "by"
+    mirror_key = f"viewer_mirror_{ctx.file_key}_{tag}"
     mirror_paths, rebuilt = ensure_mirror_input(
-        ctx.paths, ctx.id_paths, ctx.search_params, ion_types=ion_types, losses=losses
+        ctx.paths,
+        ctx.id_paths,
+        ctx.search_params,
+        ion_types=ion_types,
+        losses=losses,
+        tolerance=tolerance,
     )
     if rebuilt or mirror_key not in st.session_state:
         with st.spinner("Generating theoretical spectra..."):
@@ -250,6 +283,7 @@ def spectrum(ctx: ViewerContext) -> None:
                 regenerate_cache=rebuilt,
                 ion_types=ion_types,
                 losses=losses,
+                tolerance=tolerance,
             )
 
     # The bottom half follows the selected identification.
@@ -275,7 +309,8 @@ def spectrum(ctx: ViewerContext) -> None:
             )
             st.caption(
                 f"{row['matched_ions']} of {row['total_ions']} theoretical {ions} ions matched "
-                f"({row['coverage']:.0f} %){loss_note}. Matched peaks are blue and labelled."
+                f"({row['coverage']:.0f} %) within {value:g} {'ppm' if ppm else 'Da'}{loss_note}. "
+                "Matched peaks are blue and labelled."
             )
         else:
             st.caption("This identification is not linked to a spectrum.")

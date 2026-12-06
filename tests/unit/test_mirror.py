@@ -188,3 +188,36 @@ def test_ensure_mirror_input_keeps_one_cache_per_choice(tmp_path):
     assert other["summary"].name == "mirror_summary_v2_ax_losses.parquet"
     _, rebuilt = ensure_mirror_input(paths, id_paths, ion_types=["x", "a"], losses=True)
     assert not rebuilt
+
+
+def test_tolerance_tag_and_search_tolerance():
+    from src.preprocessing.mirror import search_tolerance, tolerance_tag
+
+    assert tolerance_tag(None) == ""
+    assert tolerance_tag((0.02, False)) == "tol0p02da"
+    assert tolerance_tag((10, True)) == "tol10ppm"
+    assert variant_tag(tolerance=(0.02, False)) == "tol0p02da"
+    assert variant_tag(["c", "z"], True, (10.0, True)) == "cz_losses_tol10ppm"
+    assert search_tolerance(None) == (0.05, False)
+    assert search_tolerance(
+        {"fragment_mass_tolerance": 20, "fragment_mass_tolerance_ppm": True}
+    ) == (20.0, True)
+
+
+def test_ensure_mirror_input_with_chosen_tolerance(tmp_path):
+    ids, peaks = _example()
+    components = tmp_path / "components"
+    components.mkdir()
+    paths = {"spectrum_plot": components / "spectrum_plot.parquet"}
+    peaks.write_parquet(paths["spectrum_plot"])
+    id_paths = {"identifications": tmp_path / "identifications.parquet"}
+    ids.write_parquet(id_paths["identifications"])
+
+    default, _ = ensure_mirror_input(paths, id_paths)
+    tight, rebuilt = ensure_mirror_input(paths, id_paths, tolerance=(1e-6, False))
+    assert rebuilt and tight["mirror"].name == "mirror_v2_tol1em06da.parquet"
+    matched_default = pl.read_parquet(default["summary"])["matched_ions"][0]
+    matched_tight = pl.read_parquet(tight["summary"])["matched_ions"][0]
+    assert matched_tight <= matched_default
+    # The default cache is untouched and still valid
+    assert mirror_cache_is_valid(default, id_paths["identifications"])
