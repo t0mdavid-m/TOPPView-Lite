@@ -539,10 +539,12 @@ def create_mirror_plot(
     regenerate_cache: bool = False,
     ion_types: Optional[Iterable[str]] = None,
     losses: bool = False,
+    tolerance: Optional[tuple] = None,
 ) -> MirrorPlot:
     """Mirror plot: experimental spectrum (top) against the theoretical ions (bottom).
 
-    Each choice of ``ion_types`` and ``losses`` has its own data file and cache id.
+    Each choice of ``ion_types``, ``losses`` and ``tolerance`` (``(value, ppm)``, None
+    for the search's) has its own data file and cache id.
 
     Both halves are keyed by the selected identification: the top half through
     ``identification``, the bottom through ``MIRROR_BOTTOM_IDENTIFIER``, which the
@@ -552,7 +554,7 @@ def create_mirror_plot(
     from src.preprocessing.mirror import ion_types_label, variant_tag
 
     prefix = f"{file_id}_" if file_id else ""
-    tag = variant_tag(ion_types, losses)
+    tag = variant_tag(ion_types, losses, tolerance)
     title = f"Theoretical ({ion_types_label(ion_types)} ions{', neutral losses' if losses else ''})"
     return MirrorPlot(
         cache_id=f"{prefix}mirror_plot" + (f"_{tag}" if tag else ""),

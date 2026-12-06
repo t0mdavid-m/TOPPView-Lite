@@ -61,12 +61,40 @@ def normalize_ion_types(ion_types: Optional[Iterable[str]]) -> tuple:
     return tuple(ion for ion in ALL_ION_TYPES if ion in chosen)
 
 
-def variant_tag(ion_types: Optional[Iterable[str]] = None, losses: bool = False) -> str:
-    """Name of a choice of ion types and losses in file names and cache ids ('' = default)."""
-    ions = normalize_ion_types(ion_types)
-    if ions == ION_TYPES and not losses:
+def tolerance_tag(tolerance: Optional[tuple] = None) -> str:
+    """Name of a fragment tolerance chosen in the viewer ('' = the search's own).
+
+    ``tolerance`` is ``(value, ppm)``; ``(0.02, False)`` becomes ``tol0p02da``,
+    ``(10, True)`` ``tol10ppm``.
+    """
+    if tolerance is None:
         return ""
-    return "".join(ions) + ("_losses" if losses else "")
+    value, ppm = tolerance
+    return "tol" + f"{float(value):g}".replace(".", "p").replace("-", "m") + ("ppm" if ppm else "da")
+
+
+def variant_tag(
+    ion_types: Optional[Iterable[str]] = None,
+    losses: bool = False,
+    tolerance: Optional[tuple] = None,
+) -> str:
+    """Name of a choice of ion types, losses and tolerance in file names and cache ids ('' = default)."""
+    ions = normalize_ion_types(ion_types)
+    parts = []
+    if ions != ION_TYPES or losses:
+        parts.append("".join(ions) + ("_losses" if losses else ""))
+    if tolerance is not None:
+        parts.append(tolerance_tag(tolerance))
+    return "_".join(parts)
+
+
+def search_tolerance(search_params: Optional[dict] = None) -> tuple:
+    """The search's fragment tolerance as ``(value, ppm)``, 0.05 Da when it names none."""
+    params = search_params or {}
+    return (
+        float(params.get("fragment_mass_tolerance", 0.05) or 0.05),
+        bool(params.get("fragment_mass_tolerance_ppm", False)),
+    )
 
 
 _SUBSCRIPT = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
@@ -100,11 +128,18 @@ def ion_types_label(ion_types: Optional[Iterable[str]] = None) -> str:
 
 
 def get_mirror_paths(
-    paths: dict, ion_types: Optional[Iterable[str]] = None, losses: bool = False
+    paths: dict,
+    ion_types: Optional[Iterable[str]] = None,
+    losses: bool = False,
+    tolerance: Optional[tuple] = None,
 ) -> dict:
-    """Mirror cache files of a choice of ion types, next to the other component inputs."""
+    """Mirror cache files of a choice of ion types, next to the other component inputs.
+
+    ``tolerance`` (``(value, ppm)``) is a fragment tolerance chosen in place of the
+    search's; None keeps the search's.
+    """
     components_dir = Path(paths["spectrum_plot"]).parent
-    tag = variant_tag(ion_types, losses)
+    tag = variant_tag(ion_types, losses, tolerance)
     suffix = f"_{tag}" if tag else ""
     return {
         "mirror": components_dir / f"mirror_v2{suffix}.parquet",
@@ -273,25 +308,28 @@ def ensure_mirror_input(
     status_callback: Optional[Callable[[str], None]] = None,
     ion_types: Optional[Iterable[str]] = None,
     losses: bool = False,
+    tolerance: Optional[tuple] = None,
 ) -> tuple[dict, bool]:
     """Write the mirror cache of a choice of ion types if it is missing or older than the IDs.
 
+    Ions are matched within the search's fragment tolerance, or within ``tolerance``
+    (``(value, ppm)``) when one is given; each tolerance has its own cache.
     Returns the mirror paths and whether the files were (re)written.
     """
-    mirror_paths = get_mirror_paths(paths, ion_types, losses)
+    mirror_paths = get_mirror_paths(paths, ion_types, losses, tolerance)
     if mirror_cache_is_valid(mirror_paths, id_paths["identifications"]):
         return mirror_paths, False
 
     if status_callback:
         status_callback("Generating theoretical spectra...")
-    params = search_params or {}
+    value, ppm = tolerance if tolerance is not None else search_tolerance(search_params)
     id_df = pl.read_parquet(id_paths["identifications"])
     peaks = pl.read_parquet(paths["spectrum_plot"], columns=["scan_id", "mass", "intensity"])
     mirror_df, summary_df = build_mirror_data(
         id_df,
         peaks,
-        tolerance=float(params.get("fragment_mass_tolerance", 0.05)),
-        tolerance_ppm=bool(params.get("fragment_mass_tolerance_ppm", False)),
+        tolerance=float(value),
+        tolerance_ppm=bool(ppm),
         ion_types=ion_types,
         losses=losses,
     )
