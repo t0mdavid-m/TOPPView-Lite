@@ -532,6 +532,52 @@ def reconstruct_id_components(
     }
 
 
+PEPTIDE_HITS_TABLE_ID = "peptide_hits_table"
+
+
+def create_peptide_hits_table(
+    hits_parquet: str,
+    cache_path: str,
+    file_id: str = "",
+    regenerate_cache: bool = False,
+) -> Table:
+    """Every peptide hit of the selected identification, ranked as in the idXML.
+
+    Filtered by the ``identification`` selection; a click selects the row only
+    within this table (``peptide_hit``), so the first hit stays the one the
+    spectrum and sequence view show.
+    """
+    prefix = f"{file_id}_" if file_id else ""
+    score = {
+        "sorter": "number",
+        "hozAlign": "right",
+        "formatter": "money",
+        "formatterParams": {"precision": 4, "symbol": ""},
+    }
+    return Table(
+        cache_id=f"{prefix}{PEPTIDE_HITS_TABLE_ID}",
+        data_path=hits_parquet,
+        cache_path=cache_path,
+        regenerate_cache=regenerate_cache,
+        filters={"identification": "id_idx"},
+        interactivity={"peptide_hit": "hit_id"},
+        column_definitions=[
+            {"field": "rank", "title": "Rank", "sorter": "number", "width": 70},
+            {"field": "sequence_display", "title": "Sequence", "headerTooltip": True, "hozAlign": "left"},
+            {"field": "score", "title": "Score", **score},
+            {"field": "delta_score", "title": "Δ score", "headerTooltip": "Score minus the first hit's", **score},
+            {"field": "charge", "title": "z", "sorter": "number", "hozAlign": "right", "width": 50},
+            {"field": "target_decoy", "title": "Target/decoy", "hozAlign": "left"},
+            {"field": "protein_accession", "title": "Protein", "headerTooltip": True, "hozAlign": "left"},
+        ],
+        index_field="hit_id",
+        initial_sort=[{"column": "rank", "dir": "asc"}],
+        title="All peptide hits",
+        server_side_pagination=True,
+        page_size=50,
+    )
+
+
 def create_mirror_plot(
     mirror_parquet: Path,
     cache_path: str,

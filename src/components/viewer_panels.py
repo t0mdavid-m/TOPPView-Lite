@@ -21,6 +21,7 @@ from src.components.factory import (
     create_chromatogram_components,
     create_feature_table,
     create_mirror_plot,
+    create_peptide_hits_table,
 )
 from src.components.tool_panel import console_panel, operation_panel
 from src.export import export_table_selection, filtered_output_path, peak_window
@@ -31,7 +32,9 @@ from src.preprocessing.features import (
     find_matching_featurexml,
     get_feature_cache_paths,
 )
+from src.preprocessing.identification import find_matching_idxml
 from src.preprocessing.mirror import ensure_mirror_input
+from src.preprocessing.peptide_hits import ensure_peptide_hits, hit_counts
 
 # name -> label, group, and when the component is offered ("always", "ids",
 # "im", "features"). The names are stored in saved layouts: do not rename.
@@ -43,6 +46,7 @@ CATALOG: List[Dict[str, Any]] = [
     {"name": "peak_list", "label": "Peak list", "group": "Tables", "needs": "always"},
     {"name": "im_table", "label": "Ion mobility table", "group": "Tables", "needs": "im"},
     {"name": "id_table", "label": "Identifications", "group": "Identifications", "needs": "ids"},
+    {"name": "peptide_hits", "label": "All peptide hits", "group": "Identifications", "needs": "ids"},
     {"name": "sequence_view", "label": "Sequence view", "group": "Identifications", "needs": "ids"},
     {"name": "features", "label": "Features table", "group": "Features", "needs": "features"},
     {"name": "tools", "label": "Tools", "group": "Tools", "needs": "always"},
@@ -58,6 +62,7 @@ DEFAULT_LAYOUT: List[List[str]] = [
     ["spectrum"],
     ["sequence_view"],
     ["id_table"],
+    ["peptide_hits"],
     ["features"],
     ["export"],
 ]
@@ -257,6 +262,27 @@ def id_table(ctx: ViewerContext) -> None:
     )
 
 
+def peptide_hits(ctx: ViewerContext) -> None:
+    """Every peptide hit of the selected identification, not only the first one."""
+    idxml_path = find_matching_idxml(ctx.selected_file, ctx.workspace)
+    if idxml_path is None or ctx.id_paths is None:
+        return
+    hits_path, rebuilt = ensure_peptide_hits(idxml_path, ctx.id_paths)
+    selected = ctx.state_manager.get_selection("identification")
+    if selected is None:
+        st.caption("Select an identification to list all its peptide hits.")
+    else:
+        n = hit_counts(hits_path, selected)
+        st.caption(
+            f"{n} peptide hit{'s' if n != 1 else ''} for this spectrum, ranked as the search "
+            "reported them. The spectrum and sequence view show rank 1."
+        )
+    table = create_peptide_hits_table(
+        str(hits_path), ctx.cache_path, ctx.file_id, regenerate_cache=rebuilt
+    )
+    table(key=f"{ctx.file_key}_peptide_hits", state_manager=ctx.state_manager, height=250)
+
+
 def features(ctx: ViewerContext) -> None:
     """Features of the featureXML named like the mzML. A click shows the MS1
     spectrum at the feature's apex."""
@@ -410,6 +436,7 @@ PANELS: Dict[str, Callable[[ViewerContext], None]] = {
     "peak_list": peak_list,
     "im_table": im_table,
     "id_table": id_table,
+    "peptide_hits": peptide_hits,
     "sequence_view": sequence_view,
     "features": features,
     "tools": tools,
