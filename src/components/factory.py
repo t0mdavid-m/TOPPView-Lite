@@ -564,3 +564,31 @@ def create_mirror_plot(
         y_label="Intensity",
         styling=spectrum_styling(),
     )
+
+
+def create_stored_annotation_plot(
+    stored_parquet: Path,
+    cache_path: str,
+    file_id: str = "",
+    regenerate_cache: bool = False,
+) -> LinePlot:
+    """Spectrum of the selected identification with the fragment annotations
+    stored in its idXML (``stored_annotations.parquet``): annotated peaks are
+    highlighted and carry their labels."""
+    prefix = f"{file_id}_" if file_id else ""
+    return LinePlot(
+        cache_id=f"{prefix}stored_annotation_plot",
+        data_path=str(stored_parquet),
+        cache_path=cache_path,
+        regenerate_cache=regenerate_cache,
+        filters={"identification": "id_idx"},
+        filter_defaults={"identification": -2},
+        x_column="mz",
+        y_column="intensity",
+        highlight_column="matched",
+        annotation_column="label",
+        title="Search engine annotations",
+        x_label="m/z",
+        y_label="Intensity",
+        styling=spectrum_styling(),
+    )
