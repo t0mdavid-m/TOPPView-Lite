@@ -21,6 +21,7 @@ from src.components.factory import (
     create_chromatogram_components,
     create_feature_table,
     create_mirror_plot,
+    create_stored_annotation_plot,
 )
 from src.components.tool_panel import console_panel, operation_panel
 from src.export import export_table_selection, filtered_output_path, peak_window
@@ -32,6 +33,7 @@ from src.preprocessing.features import (
     get_feature_cache_paths,
 )
 from src.preprocessing.mirror import ensure_mirror_input
+from src.preprocessing.stored_annotations import ensure_stored_annotations
 
 # name -> label, group, and when the component is offered ("always", "ids",
 # "im", "features"). The names are stored in saved layouts: do not rename.
@@ -100,6 +102,7 @@ class ViewerContext:
     id_components: Optional[Dict[str, Any]] = None
     id_paths: Optional[Dict[str, Path]] = None
     search_params: Optional[Dict[str, Any]] = None
+    idxml_path: Optional[Path] = None
     featurexml_path: Optional[Path] = None
     local: bool = False
     # Which experiment of the layout this is; each has its own widget keys
@@ -190,13 +193,20 @@ def spectrum(ctx: ViewerContext) -> None:
         )
         return
 
+    stored_path = _stored_annotations(ctx)
+    modes = ["Annotated", "Mirror vs. theoretical"]
+    if stored_path is not None:
+        modes.insert(1, STORED_MODE)
     mode = st.segmented_control(
         "Spectrum view",
-        ["Annotated", "Mirror vs. theoretical"],
+        modes,
         default="Annotated",
         key=ctx.key("viewer_spectrum_mode"),
         label_visibility="collapsed",
     )
+    if mode == STORED_MODE and stored_path is not None:
+        _stored_annotation_spectrum(ctx, stored_path)
+        return
     if mode != "Mirror vs. theoretical":
         ctx.id_components["annotated_spectrum_plot"](
             key=f"{ctx.file_key}_spectrum_plot",
@@ -242,6 +252,61 @@ def spectrum(ctx: ViewerContext) -> None:
 
     st.session_state[mirror_key](
         key=f"{ctx.file_key}_mirror_plot", state_manager=state_manager, height=450
+    )
+
+
+STORED_MODE = "Search engine annotations"
+
+
+def _stored_annotations(ctx: ViewerContext) -> Optional[Path]:
+    """The annotated peaks of the idXML's stored fragment annotations, or None
+    when its identifications carry none."""
+    if ctx.idxml_path is None or ctx.id_paths is None:
+        return None
+    key = f"viewer_stored_annotations_{ctx.file_key}"
+    path, rebuilt = ensure_stored_annotations(
+        ctx.idxml_path, ctx.paths, ctx.id_paths, ctx.search_params
+    )
+    if rebuilt or key not in st.session_state:
+        st.session_state[key] = {
+            "rebuilt": rebuilt,
+            "ids": pl.scan_parquet(path).select(pl.col("id_idx").n_unique()).collect().item(),
+        }
+    return path if st.session_state[key]["ids"] else None
+
+
+def _stored_annotation_spectrum(ctx: ViewerContext, stored_path: Path) -> None:
+    """The selected identification's spectrum with the fragment annotations the
+    search engine stored in the idXML."""
+    state_manager = ctx.state_manager
+    plot_key = f"viewer_stored_plot_{ctx.file_key}"
+    info = st.session_state[f"viewer_stored_annotations_{ctx.file_key}"]
+    if info["rebuilt"] or plot_key not in st.session_state:
+        st.session_state[plot_key] = create_stored_annotation_plot(
+            stored_path, ctx.cache_path, ctx.file_id, regenerate_cache=info["rebuilt"]
+        )
+        info["rebuilt"] = False
+
+    selected_id = state_manager.get_selection("identification")
+    if selected_id is None:
+        st.caption("Select an identification to show the fragment ions its search engine annotated.")
+    else:
+        counts = (
+            pl.scan_parquet(stored_path)
+            .filter(pl.col("id_idx") == selected_id)
+            .select(pl.len().alias("peaks"), pl.col("matched").sum().alias("labelled"))
+            .collect()
+            .row(0, named=True)
+        )
+        if counts["peaks"]:
+            st.caption(
+                f"{counts['labelled']} of {counts['peaks']} peaks carry an annotation stored "
+                "in the idXML. Annotated peaks are highlighted and labelled."
+            )
+        else:
+            st.caption("The idXML stores no fragment annotations for this identification.")
+    st.session_state[plot_key](
+        key=f"{ctx.file_key}_stored_annotation_plot", state_manager=state_manager, height=400
     )
 
 

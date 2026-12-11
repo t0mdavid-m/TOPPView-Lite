@@ -176,6 +176,7 @@ def load_context(selected_file: Path, index: int) -> ViewerContext:
         id_components=cached["id"] if has_ids else None,
         id_paths=cached["id_paths"],
         search_params=search_params,
+        idxml_path=idxml_path if has_ids else None,
         featurexml_path=find_matching_featurexml(selected_file, st.session_state.workspace),
         local=st.session_state.location == "local",
         index=index,
