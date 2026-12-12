@@ -167,3 +167,72 @@ def peak_mz(paths: dict, peak_id: Optional[int]) -> Optional[float]:
         .collect()
     )
     return float(row["mass"][0]) if row.height else None
+
+
+MEAN_SPECTRUM_BIN_PPM = 5.0
+# A peak of the mean spectrum is identified by its m/z in units of 1e-6, so a
+# selection names its m/z directly
+MEAN_PEAK_SCALE = 1_000_000
+
+
+def mean_spectrum_name(bin_ppm: float) -> str:
+    return f"mean_spectrum_ppm{bin_ppm:g}".replace(".", "p")
+
+
+def create_mean_spectrum(paths: dict, bin_ppm: float = MEAN_SPECTRUM_BIN_PPM) -> Path:
+    """Write the mean and maximum spectrum over every pixel of an imaging file.
+
+    Peaks are binned on an m/z grid ``bin_ppm`` wide (bins grow with m/z). Each
+    bin with a peak gives a row with ``peak_id`` (its m/z × ``MEAN_PEAK_SCALE``,
+    see ``mean_peak_mz``), ``mz`` (the intensity-weighted m/z of its peaks),
+    ``mean`` (summed intensity divided by the number of pixels) and ``max``
+    (the highest intensity in any pixel). Written once per bin width.
+    """
+    out = paths["heatmap_input"].parent / f"{mean_spectrum_name(bin_ppm)}.parquet"
+    if out.exists() and out.stat().st_mtime >= paths["peaks"].stat().st_mtime:
+        return out
+    pixels = (
+        pl.scan_parquet(paths["metadata"])
+        .filter(pl.col("pixel_x") >= 0)
+        .select("scan_id")
+        .collect()
+    )
+    n_pixels = max(pixels.height, 1)
+    peaks = (
+        pl.scan_parquet(paths["peaks"])
+        .join(pixels.lazy(), on="scan_id", how="semi")
+        .filter(pl.col("intensity") > 0)
+        .select(pl.col("mass").cast(pl.Float64), pl.col("intensity").cast(pl.Float64))
+    )
+    min_mz = peaks.select(pl.col("mass").min()).collect().item()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if min_mz is None:
+        pl.DataFrame(
+            schema={"peak_id": pl.Int64, "mz": pl.Float64, "mean": pl.Float64, "max": pl.Float64}
+        ).write_parquet(out)
+        return out
+    step = float(np.log1p(bin_ppm * 1e-6))
+    spectrum = (
+        peaks.with_columns(
+            ((pl.col("mass") / min_mz).log() / step).floor().cast(pl.Int64).alias("bin")
+        )
+        .group_by("bin")
+        .agg(
+            ((pl.col("mass") * pl.col("intensity")).sum() / pl.col("intensity").sum()).alias("mz"),
+            (pl.col("intensity").sum() / n_pixels).alias("mean"),
+            pl.col("intensity").max().alias("max"),
+        )
+        .with_columns((pl.col("mz") * MEAN_PEAK_SCALE).round().cast(pl.Int64).alias("peak_id"))
+        .select("peak_id", "mz", "mean", "max")
+        .sort("mz")
+        .collect()
+    )
+    spectrum.write_parquet(out)
+    return out
+
+
+def mean_peak_mz(peak_id: Optional[int]) -> Optional[float]:
+    """m/z of a peak of the mean spectrum by its ``peak_id``, or None."""
+    if peak_id is None:
+        return None
+    return int(peak_id) / MEAN_PEAK_SCALE

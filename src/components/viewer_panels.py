@@ -17,10 +17,12 @@ import streamlit as st
 from openms_insight import StateManager
 
 from src.components.factory import (
+    MEAN_PEAK_IDENTIFIER,
     MIRROR_BOTTOM_IDENTIFIER,
     create_chromatogram_components,
     create_feature_table,
     create_ion_image_plot,
+    create_mean_spectrum_plot,
     create_mirror_plot,
 )
 from src.components.tool_panel import console_panel, operation_panel
@@ -32,7 +34,15 @@ from src.preprocessing.features import (
     find_matching_featurexml,
     get_feature_cache_paths,
 )
-from src.preprocessing.imaging import DEFAULT_PPM, create_ion_image, has_pixels, peak_mz
+from src.preprocessing.imaging import (
+    DEFAULT_PPM,
+    MEAN_SPECTRUM_BIN_PPM,
+    create_ion_image,
+    create_mean_spectrum,
+    has_pixels,
+    mean_peak_mz,
+    peak_mz,
+)
 from src.preprocessing.mirror import ensure_mirror_input
 
 # name -> label, group, and when the component is offered ("always", "ids",
@@ -45,6 +55,7 @@ CATALOG: List[Dict[str, Any]] = [
     {"name": "peak_list", "label": "Peak list", "group": "Tables", "needs": "always"},
     {"name": "im_table", "label": "Ion mobility table", "group": "Tables", "needs": "im"},
     {"name": "ion_image", "label": "Ion image", "group": "Imaging", "needs": "imaging"},
+    {"name": "mean_spectrum", "label": "Mean spectrum", "group": "Imaging", "needs": "imaging"},
     {"name": "id_table", "label": "Identifications", "group": "Identifications", "needs": "ids"},
     {"name": "sequence_view", "label": "Sequence view", "group": "Identifications", "needs": "ids"},
     {"name": "features", "label": "Features table", "group": "Features", "needs": "features"},
@@ -55,7 +66,7 @@ CATALOG: List[Dict[str, Any]] = [
 DEFAULT_LAYOUT: List[List[str]] = [
     ["tools"],
     ["im_table"],
-    ["ion_image"],
+    ["ion_image", "mean_spectrum"],
     ["chromatogram"],
     ["peak_map"],
     ["spectra_table", "peak_list"],
@@ -175,10 +186,21 @@ def ion_image(ctx: ViewerContext) -> None:
     mode_key = ctx.key(f"viewer_ion_image_mode_{ctx.file_id}")
     picked_key = ctx.key(f"viewer_ion_image_peak_mz_{ctx.file_id}")
     # The peak selection is dropped once another pixel is picked, so its
-    # m/z is kept for the image
-    selected = peak_mz(ctx.paths, ctx.state_manager.get_selection("peak"))
-    if selected is not None:
-        st.session_state[picked_key] = selected
+    # m/z is kept for the image. A peak of the spectrum or the peak list and
+    # one of the mean spectrum: the one picked last counts.
+    seen_key = ctx.key(f"viewer_ion_image_seen_{ctx.file_id}")
+    seen = st.session_state.setdefault(seen_key, {})
+    sources = {
+        "peak": lambda pid: peak_mz(ctx.paths, pid),
+        MEAN_PEAK_IDENTIFIER: mean_peak_mz,
+    }
+    for identifier, to_mz in sources.items():
+        value = ctx.state_manager.get_selection(identifier)
+        if value is not None and seen.get(identifier) != value:
+            selected = to_mz(value)
+            if selected is not None:
+                st.session_state[picked_key] = selected
+        seen[identifier] = value
     picked = st.session_state.get(picked_key)
 
     cols = st.columns([3, 2, 2])
@@ -204,12 +226,61 @@ def ion_image(ctx: ViewerContext) -> None:
             step=1.0, key=ctx.key(f"viewer_ion_image_ppm_{ctx.file_id}"),
         )
     if mode == "peak" and mz is None:
-        st.caption("Click a peak in the spectrum or the peak list to see where it is. Until then: TIC.")
+        st.caption(
+            "Click a peak in the mean spectrum, the spectrum or the peak list to see "
+            "where it is. Until then: TIC."
+        )
 
     title = "TIC image" if mz is None else f"Ion image m/z {mz:.4f} ± {ppm:g} ppm"
     image_path = create_ion_image(ctx.paths, mz, ppm)
     plot = create_ion_image_plot(ctx.paths, image_path, title, ctx.file_id)
     plot(key=f"{ctx.file_key}_ion_image", state_manager=ctx.state_manager, height=450)
+
+
+def _kept(key: str, default):
+    """Start the widget ``key`` from the value it last had.
+
+    A rerun that a component starts before the page has drawn every widget
+    drops the state of the widgets it did not reach, so the value is also
+    kept under a key of its own and put back.
+    """
+    kept = f"{key}__kept"
+    if key not in st.session_state:
+        st.session_state[key] = st.session_state.get(kept, default)
+    return kept
+
+
+def mean_spectrum(ctx: ViewerContext) -> None:
+    """Mean or maximum intensity over every pixel of an imaging file, binned
+    by m/z. A click on a peak shows its ion image."""
+    measure_key = ctx.key(f"viewer_mean_spectrum_measure_{ctx.file_id}")
+    ppm_key = ctx.key(f"viewer_mean_spectrum_ppm_{ctx.file_id}")
+    measure_kept = _kept(measure_key, "mean")
+    ppm_kept = _kept(ppm_key, MEAN_SPECTRUM_BIN_PPM)
+    cols = st.columns([3, 2])
+    measure = cols[0].segmented_control(
+        "Intensity",
+        options=["mean", "max"],
+        format_func={"mean": "Mean", "max": "Maximum"}.get,
+        key=measure_key,
+        help="Mean: summed intensity divided by the number of pixels. Maximum: "
+        "the highest intensity in any pixel, which shows ions found in few pixels.",
+    ) or "mean"
+    bin_ppm = cols[1].number_input(
+        "Bin width (ppm)", min_value=1.0, max_value=100.0,
+        step=1.0, key=ppm_key,
+        help="Peaks of all pixels closer than this are summed into one.",
+    )
+    st.session_state[measure_kept] = measure
+    st.session_state[ppm_kept] = bin_ppm
+    spectrum_path = create_mean_spectrum(ctx.paths, bin_ppm)
+    plot = create_mean_spectrum_plot(ctx.paths, spectrum_path, measure, ctx.file_id)
+    st.caption("Click a peak to show its ion image.")
+    plot(
+        key=f"{ctx.file_key}_mean_spectrum_{measure}",
+        state_manager=ctx.state_manager,
+        height=350,
+    )
 
 
 def spectra_table(ctx: ViewerContext) -> None:
@@ -462,6 +533,7 @@ PANELS: Dict[str, Callable[[ViewerContext], None]] = {
     "spectra_table": spectra_table,
     "peak_list": peak_list,
     "ion_image": ion_image,
+    "mean_spectrum": mean_spectrum,
     "im_table": im_table,
     "id_table": id_table,
     "sequence_view": sequence_view,

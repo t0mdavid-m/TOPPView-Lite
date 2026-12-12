@@ -15,6 +15,8 @@ from src.common.plot_style import spectrum_styling
 # Identifier the viewer keeps equal to "identification" for the mirror's bottom half.
 # MirrorPlot needs disjoint identifiers for its two halves.
 MIRROR_BOTTOM_IDENTIFIER = "mirror_identification"
+# A peak picked in the mean spectrum of an imaging file
+MEAN_PEAK_IDENTIFIER = "mean_peak"
 
 # openms-insight 0.4.0 calls _get_render_key() on every rendered component, but
 # SequenceView does not subclass BaseComponent and lacks it, so rendering it raises
@@ -485,6 +487,38 @@ def create_ion_image_plot(
         min_points=1_000_000,
         downsample_zoomed=False,
         colorscale="Viridis",
+    )
+
+
+def create_mean_spectrum_plot(
+    paths: dict, spectrum_path: Path, measure: str = "mean", file_id: str = ""
+) -> LinePlot:
+    """Mean (or maximum) spectrum over the pixels of an imaging file.
+
+    ``spectrum_path`` is written by ``src.preprocessing.imaging.create_mean_spectrum``;
+    ``measure`` is its ``mean`` or ``max`` column. Clicking a peak sets the
+    ``MEAN_PEAK_IDENTIFIER`` selection to its ``peak_id``, which the ion image
+    turns back into an m/z.
+    """
+    cache_path = str(paths["component_cache"])
+    paths["component_cache"].mkdir(parents=True, exist_ok=True)
+    prefix = f"{file_id}_" if file_id else ""
+    cache_id = f"{prefix}{spectrum_path.stem}_{measure}"
+    manifest = Path(cache_path) / cache_id / "manifest.json"
+    stale = not manifest.exists() or manifest.stat().st_mtime < spectrum_path.stat().st_mtime
+    return LinePlot(
+        cache_id=cache_id,
+        data_path=str(spectrum_path),
+        cache_path=cache_path,
+        regenerate_cache=stale,
+        x_column="mz",
+        y_column=measure,
+        interactivity={MEAN_PEAK_IDENTIFIER: "peak_id"},
+        zoom_identifier="mean_spectrum_zoom",
+        title="Mean spectrum" if measure == "mean" else "Maximum spectrum",
+        x_label="m/z",
+        y_label="Mean intensity" if measure == "mean" else "Highest intensity",
+        styling=spectrum_styling(),
     )
 
 
