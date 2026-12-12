@@ -9,11 +9,13 @@ from src.preprocessing import create_component_inputs, extract_mzml_to_parquet, 
 from src.preprocessing.imaging import (
     convert_imzml_to_mzml,
     convert_pairs,
+    create_mean_spectrum,
     create_ion_image,
     find_pairs,
     has_pixels,
     imzml_dir,
     ion_image_name,
+    mean_peak_mz,
     peak_mz,
 )
 
@@ -131,3 +133,47 @@ def test_convert_pairs(tmp_path):
 
     # converted already: nothing to do for a
     assert not any(m.startswith("a:") for m in convert_pairs(tmp_path, mzml_dir))
+
+
+def test_mean_and_maximum_spectrum(imaging_file):
+    _, paths = imaging_file
+    spectrum = pl.read_parquet(create_mean_spectrum(paths))
+    assert spectrum["mz"].to_list() == pytest.approx([500.25, 700.1])
+    # 500.25: 100 in the 3 pixels of the left column; 700.1: 10 * x in every row
+    assert spectrum["mean"].to_list() == pytest.approx([300 / 12, 300 / 12])
+    assert spectrum["max"].to_list() == pytest.approx([100.0, 40.0])
+    assert [mean_peak_mz(i) for i in spectrum["peak_id"]] == pytest.approx([500.25, 700.1])
+    assert mean_peak_mz(None) is None
+
+
+def _write_inputs(tmp_path, peaks):
+    paths = {
+        "metadata": tmp_path / "metadata.parquet",
+        "peaks": tmp_path / "peaks.parquet",
+        "heatmap_input": tmp_path / "inputs" / "heatmap.parquet",
+    }
+    pl.DataFrame({"scan_id": [0, 1, 2], "pixel_x": [1, 2, -1], "pixel_y": [1, 1, -1]}).write_parquet(
+        paths["metadata"]
+    )
+    pl.DataFrame(peaks, schema={"scan_id": pl.Int64, "mass": pl.Float64, "intensity": pl.Float32},
+                 orient="row").write_parquet(paths["peaks"])
+    return paths
+
+
+def test_mean_spectrum_bins_by_ppm(tmp_path):
+    # 1000.000 and 1000.002 (2 ppm apart) in two pixels; scan 2 is no pixel
+    paths = _write_inputs(
+        tmp_path, [(0, 1000.000, 30.0), (1, 1000.002, 10.0), (2, 1000.001, 1000.0)]
+    )
+    wide = pl.read_parquet(create_mean_spectrum(paths, 20.0))
+    assert wide.height == 1
+    assert wide["mz"][0] == pytest.approx(1000.0005)
+    assert wide["mean"][0] == pytest.approx(20.0)
+    assert wide["max"][0] == pytest.approx(30.0)
+    narrow = pl.read_parquet(create_mean_spectrum(paths, 1.0))
+    assert narrow["mz"].to_list() == pytest.approx([1000.000, 1000.002])
+
+
+def test_mean_spectrum_without_peaks(tmp_path):
+    paths = _write_inputs(tmp_path, [])
+    assert pl.read_parquet(create_mean_spectrum(paths)).is_empty()
