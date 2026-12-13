@@ -12,6 +12,7 @@ The ion image panel then shows, per pixel, the summed intensity of every peak
 (TIC image) or of the peaks within a tolerance of one m/z (ion image).
 """
 
+import hashlib
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -236,3 +237,66 @@ def mean_peak_mz(peak_id: Optional[int]) -> Optional[float]:
     if peak_id is None:
         return None
     return int(peak_id) / MEAN_PEAK_SCALE
+
+
+# Colors of the ions of an overlay, in the order they are added
+OVERLAY_COLORS = (
+    (255, 60, 60),    # red
+    (60, 255, 60),    # green
+    (80, 140, 255),   # blue
+    (255, 200, 50),   # amber
+    (255, 80, 220),   # magenta
+    (80, 240, 240),   # cyan
+    (255, 140, 60),   # orange
+    (180, 100, 255),  # violet
+)
+
+
+def overlay_color(index: int) -> str:
+    """CSS color of the ``index``-th ion of an overlay."""
+    r, g, b = OVERLAY_COLORS[index % len(OVERLAY_COLORS)]
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def create_ion_overlay(paths: dict, ions: List[tuple]) -> Path:
+    """Write the overlay of several ion images (one color per ion).
+
+    ``ions`` lists ``(mz, ppm)`` or ``(mz, ppm, color)``, ``color`` an index
+    into ``OVERLAY_COLORS`` (default: the ion's position). Each ion image is
+    scaled to its 99th percentile (its strongest pixels saturate), tinted with
+    its color and the colors are added. Columns: ``scan_id``,
+    ``pixel_x``, ``pixel_y``, ``intensity`` (the scaled images summed) and
+    ``color`` (a CSS color). Written once per list of ions.
+    """
+    ions = [(*ion[:2], ion[2] if len(ion) > 2 else i) for i, ion in enumerate(ions)]
+    key = ";".join(f"{ion_image_name(float(mz), float(ppm))}c{c}" for mz, ppm, c in ions)
+    digest = hashlib.sha1(key.encode()).hexdigest()[:12]
+    out = paths["heatmap_input"].parent / f"ion_overlay_{digest}.parquet"
+    if out.exists() and out.stat().st_mtime >= paths["peaks"].stat().st_mtime:
+        return out
+    base = None
+    rgb = None
+    total = None
+    for mz, ppm, color in ions:
+        image = pl.read_parquet(create_ion_image(paths, float(mz), float(ppm)))
+        if base is None:
+            base = image.select("scan_id", *PIXEL_COLUMNS)
+            rgb = np.zeros((image.height, 3))
+            total = np.zeros(image.height)
+        values = image["intensity"].to_numpy().astype(float)
+        top = np.percentile(values, 99) if values.size else 0.0
+        if top <= 0:
+            top = values.max() if values.size else 0.0
+        scaled = np.clip(values / top, 0.0, 1.0) if top > 0 else np.zeros_like(values)
+        rgb += scaled[:, None] * np.array(OVERLAY_COLORS[color % len(OVERLAY_COLORS)])
+        total += scaled
+    if base is None:
+        raise ValueError("an overlay needs at least one ion")
+    channels = np.clip(np.rint(rgb), 0, 255).astype(int)
+    colors = [f"#{r:02x}{g:02x}{b:02x}" for r, g, b in channels]
+    overlay = base.with_columns(
+        pl.Series("intensity", total), pl.Series("color", colors)
+    )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    overlay.write_parquet(out)
+    return out

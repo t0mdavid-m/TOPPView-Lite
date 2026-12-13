@@ -22,8 +22,10 @@ from src.components.factory import (
     create_chromatogram_components,
     create_feature_table,
     create_ion_image_plot,
+    create_ion_overlay_plot,
     create_mean_spectrum_plot,
     create_mirror_plot,
+    heatmap_point_colors_supported,
 )
 from src.components.tool_panel import console_panel, operation_panel
 from src.export import export_table_selection, filtered_output_path, peak_window
@@ -38,9 +40,11 @@ from src.preprocessing.imaging import (
     DEFAULT_PPM,
     MEAN_SPECTRUM_BIN_PPM,
     create_ion_image,
+    create_ion_overlay,
     create_mean_spectrum,
     has_pixels,
     mean_peak_mz,
+    overlay_color,
     peak_mz,
 )
 from src.preprocessing.mirror import ensure_mirror_input
@@ -56,6 +60,7 @@ CATALOG: List[Dict[str, Any]] = [
     {"name": "im_table", "label": "Ion mobility table", "group": "Tables", "needs": "im"},
     {"name": "ion_image", "label": "Ion image", "group": "Imaging", "needs": "imaging"},
     {"name": "mean_spectrum", "label": "Mean spectrum", "group": "Imaging", "needs": "imaging"},
+    {"name": "ion_overlay", "label": "Ion overlay", "group": "Imaging", "needs": "imaging"},
     {"name": "id_table", "label": "Identifications", "group": "Identifications", "needs": "ids"},
     {"name": "sequence_view", "label": "Sequence view", "group": "Identifications", "needs": "ids"},
     {"name": "features", "label": "Features table", "group": "Features", "needs": "features"},
@@ -67,6 +72,7 @@ DEFAULT_LAYOUT: List[List[str]] = [
     ["tools"],
     ["im_table"],
     ["ion_image", "mean_spectrum"],
+    ["ion_overlay"],
     ["chromatogram"],
     ["peak_map"],
     ["spectra_table", "peak_list"],
@@ -231,10 +237,76 @@ def ion_image(ctx: ViewerContext) -> None:
             "where it is. Until then: TIC."
         )
 
+    if mz is not None:
+        ions = _overlay_ions(ctx)
+        ion = (round(float(mz), 4), float(ppm))
+        if ion in [tuple(i[:2]) for i in ions]:
+            st.caption("This ion is in the ion overlay.")
+        elif st.button(
+            "Add to ion overlay",
+            icon=":material/layers:",
+            key=ctx.key(f"viewer_ion_overlay_add_{ctx.file_id}"),
+            help="Keep this ion as one color of the ion overlay, to see where "
+            "several ions are at once.",
+        ):
+            used = {i[2] for i in ions}
+            color = next(c for c in range(len(ions) + 1) if c not in used)
+            ions.append((*ion, color))
+            st.rerun()
+
     title = "TIC image" if mz is None else f"Ion image m/z {mz:.4f} ± {ppm:g} ppm"
     image_path = create_ion_image(ctx.paths, mz, ppm)
     plot = create_ion_image_plot(ctx.paths, image_path, title, ctx.file_id)
     plot(key=f"{ctx.file_key}_ion_image", state_manager=ctx.state_manager, height=450)
+
+
+def _overlay_ions(ctx: ViewerContext) -> list:
+    """The (m/z, ppm, color) of the ions in this file's ion overlay, in order.
+
+    ``color`` indexes ``OVERLAY_COLORS``; an ion keeps it when another one is
+    taken out, and a new ion gets the first color not in use."""
+    return st.session_state.setdefault(ctx.key(f"viewer_ion_overlay_{ctx.file_id}"), [])
+
+
+def ion_overlay(ctx: ViewerContext) -> None:
+    """Several ion images at once, each in its own color (colors add up where
+    ions are found together). Ions are added from the ion image."""
+    ions = _overlay_ions(ctx)
+    if not heatmap_point_colors_supported():
+        st.info("The ion overlay needs a newer openms-insight.")
+        return
+    if not ions:
+        st.caption(
+            "No ions yet. Pick a peak for the ion image and click **Add to ion "
+            "overlay**; each ion gets its own color."
+        )
+        return
+    cols = st.columns(min(len(ions), 4) + 1)
+    for index, (mz, ppm, color) in enumerate(ions):
+        col = cols[index % (len(cols) - 1)]
+        label = f"m/z {mz:.4f} ± {ppm:g} ppm"
+        col.markdown(
+            f'<span style="display:inline-block;width:0.8em;height:0.8em;'
+            f'background:{overlay_color(color)};border:1px solid #888;'
+            f'border-radius:2px;margin-right:0.4em"></span>{label}',
+            unsafe_allow_html=True,
+        )
+        if col.button(
+            "Remove", icon=":material/close:", type="tertiary",
+            key=ctx.key(f"viewer_ion_overlay_remove_{ctx.file_id}_{index}"),
+            help=f"Take {label} out of the overlay",
+        ):
+            del ions[index]
+            st.rerun()
+    if cols[-1].button(
+        "Clear", icon=":material/delete:",
+        key=ctx.key(f"viewer_ion_overlay_clear_{ctx.file_id}"),
+    ):
+        ions.clear()
+        st.rerun()
+    overlay_path = create_ion_overlay(ctx.paths, ions)
+    plot = create_ion_overlay_plot(ctx.paths, overlay_path, ctx.file_id)
+    plot(key=f"{ctx.file_key}_ion_overlay", state_manager=ctx.state_manager, height=450)
 
 
 def _kept(key: str, default):
@@ -534,6 +606,7 @@ PANELS: Dict[str, Callable[[ViewerContext], None]] = {
     "peak_list": peak_list,
     "ion_image": ion_image,
     "mean_spectrum": mean_spectrum,
+    "ion_overlay": ion_overlay,
     "im_table": im_table,
     "id_table": id_table,
     "sequence_view": sequence_view,
