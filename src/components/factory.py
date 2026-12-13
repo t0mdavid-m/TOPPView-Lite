@@ -490,6 +490,48 @@ def create_ion_image_plot(
     )
 
 
+def heatmap_point_colors_supported() -> bool:
+    """Whether the installed openms-insight draws a Heatmap point in its own color."""
+    import inspect
+
+    return "point_color_column" in inspect.signature(Heatmap.__init__).parameters
+
+
+def create_ion_overlay_plot(paths: dict, overlay_path: Path, file_id: str = "") -> Heatmap:
+    """Pixels of an imaging file in the mixed colors of an ion overlay.
+
+    ``overlay_path`` is written by ``src.preprocessing.imaging.create_ion_overlay``.
+    Needs an openms-insight whose Heatmap takes ``point_color_column``
+    (``heatmap_point_colors_supported``). Clicking a pixel selects its spectrum.
+    """
+    cache_path = str(paths["component_cache"])
+    paths["component_cache"].mkdir(parents=True, exist_ok=True)
+    prefix = f"{file_id}_" if file_id else ""
+    cache_id = f"{prefix}{overlay_path.stem}"
+    manifest = Path(cache_path) / cache_id / "manifest.json"
+    stale = not manifest.exists() or manifest.stat().st_mtime < overlay_path.stat().st_mtime
+    return Heatmap(
+        cache_id=cache_id,
+        data_path=str(overlay_path),
+        cache_path=cache_path,
+        regenerate_cache=stale,
+        x_column="pixel_x",
+        y_column="pixel_y",
+        intensity_column="intensity",
+        point_color_column="color",
+        interactivity={"spectrum": "scan_id"},
+        # Same zoom as the ion image: both show the same pixels
+        zoom_identifier="ion_image_zoom",
+        title="Ion overlay",
+        x_label="x (pixel)",
+        y_label="y (pixel)",
+        intensity_label="Scaled intensity (sum)",
+        min_points=1_000_000,
+        downsample_zoomed=False,
+        log_scale=False,
+    )
+
+
 def create_mean_spectrum_plot(
     paths: dict, spectrum_path: Path, measure: str = "mean", file_id: str = ""
 ) -> LinePlot:

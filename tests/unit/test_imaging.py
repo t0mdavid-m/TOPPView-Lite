@@ -7,6 +7,8 @@ import pytest
 
 from src.preprocessing import create_component_inputs, extract_mzml_to_parquet, get_cache_paths
 from src.preprocessing.imaging import (
+    create_ion_overlay,
+    overlay_color,
     convert_imzml_to_mzml,
     convert_pairs,
     create_mean_spectrum,
@@ -177,3 +179,51 @@ def test_mean_spectrum_bins_by_ppm(tmp_path):
 def test_mean_spectrum_without_peaks(tmp_path):
     paths = _write_inputs(tmp_path, [])
     assert pl.read_parquet(create_mean_spectrum(paths)).is_empty()
+
+
+def test_ion_overlay_adds_the_colors_of_the_ions(tmp_path):
+    # Pixel 0 holds ion A (500), pixel 1 ion B (700) at half its intensity
+    # and a trace of A; scan 2 is no pixel
+    paths = _write_inputs(
+        tmp_path,
+        [(0, 500.0, 100.0), (1, 700.0, 40.0), (1, 500.0, 0.0), (2, 700.0, 999.0)],
+    )
+    overlay = pl.read_parquet(create_ion_overlay(paths, [(500.0, 10.0), (700.0, 10.0)]))
+    assert overlay["scan_id"].to_list() == [0, 1]
+    # Each ion is scaled to its own strongest pixel: A red in pixel 0, B blue in 1
+    assert overlay["color"].to_list() == [overlay_color(0), overlay_color(1)]
+    assert overlay["intensity"].to_list() == pytest.approx([1.0, 1.0])
+    # Where both are found their colors add up (clipped at 255 per channel)
+    (tmp_path / "both").mkdir()
+    both = _write_inputs(
+        tmp_path / "both", [(0, 500.0, 10.0), (0, 700.0, 10.0), (1, 500.0, 0.0)]
+    )
+    mixed = pl.read_parquet(create_ion_overlay(both, [(500.0, 10.0), (700.0, 10.0)]))
+    assert mixed["color"][0] == _added(0, 1)
+    assert mixed["color"][1] == "#000000"
+
+
+def _added(*indices):
+    from src.preprocessing.imaging import OVERLAY_COLORS
+
+    rgb = [min(255, sum(OVERLAY_COLORS[i][c] for i in indices)) for c in range(3)]
+    return "#{:02x}{:02x}{:02x}".format(*rgb)
+
+
+def test_ion_overlay_is_written_once_per_list_of_ions(tmp_path):
+    paths = _write_inputs(tmp_path, [(0, 500.0, 100.0), (1, 700.0, 40.0)])
+    first = create_ion_overlay(paths, [(500.0, 10.0)])
+    assert create_ion_overlay(paths, [(500.0, 10.0)]) == first
+    assert create_ion_overlay(paths, [(500.0, 10.0), (700.0, 10.0)]) != first
+    with pytest.raises(ValueError):
+        create_ion_overlay(paths, [])
+
+
+def test_ion_overlay_keeps_the_color_given_to_an_ion(tmp_path):
+    paths = _write_inputs(tmp_path, [(0, 500.0, 100.0), (1, 700.0, 40.0)])
+    # The ion at 700 was the second one added; the first was taken out
+    overlay = pl.read_parquet(create_ion_overlay(paths, [(700.0, 10.0, 1)]))
+    assert overlay["color"].to_list() == ["#000000", overlay_color(1)]
+    assert create_ion_overlay(paths, [(700.0, 10.0, 1)]) != create_ion_overlay(
+        paths, [(700.0, 10.0)]
+    )
