@@ -7,6 +7,7 @@ placed. A panel draws itself from ``ViewerContext`` and never assumes another
 panel was drawn before it.
 """
 
+import inspect
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -193,26 +194,65 @@ def _show_selected_feature(ctx: ViewerContext, feature_paths: dict) -> None:
         st.rerun()
 
 
+# Ways the peak map draws a feature, in the Features control
+FEATURE_MARKS = ["Centroids", "Boxes"]
+
+
+def _draws_centers(heatmap) -> bool:
+    """Whether this openms-insight draws a dot per box (set_boxes(centers=...))."""
+    try:
+        return "centers" in inspect.signature(heatmap.set_boxes).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _feature_marks(ctx: ViewerContext, centers: bool) -> list[str]:
+    """How the features are drawn: their centroids, their boxes, both or none."""
+    key = ctx.key("viewer_peak_map_features")
+    if not centers:
+        on = st.toggle("Show features", value=True, key=key)
+        return ["Boxes"] if on else []
+    marks = st.segmented_control(
+        "Features",
+        FEATURE_MARKS,
+        selection_mode="multi",
+        default=FEATURE_MARKS,
+        key=f"{key}_marks",
+        help="Centroids: a dot at each feature's apex. Boxes: the RT and m/z extent "
+        "of its mass traces. Click either to select the feature.",
+    )
+    return list(marks or [])
+
+
 def peak_map(ctx: ViewerContext) -> None:
-    """MS1 peak map. With a matching featureXML, its features are drawn as boxes
-    (RT and m/z extent of their mass traces); clicking inside one selects it."""
+    """MS1 peak map. With a matching featureXML, its features are drawn as dots at
+    their centroids and as boxes (RT and m/z extent of their mass traces);
+    clicking one selects it."""
     heatmap = ctx.ms_components["heatmap"]
-    # Heatmap.set_boxes() arrived after openms-insight 0.4.0
+    # Heatmap.set_boxes() arrived after openms-insight 0.4.0, centers= later
     can_draw = hasattr(heatmap, "set_boxes")
+    centers = can_draw and _draws_centers(heatmap)
     boxes = None
-    if can_draw and ctx.featurexml_path is not None and st.toggle(
-        "Show features", value=True, key=ctx.key("viewer_peak_map_features")
-    ):
+    marks: list[str] = []
+    if can_draw and ctx.featurexml_path is not None:
+        marks = _feature_marks(ctx, centers)
+    if marks:
         feature_paths, _ = _feature_paths(ctx)
         # Most intense first: they are the ones kept when a view has too many
         boxes = (
             pl.scan_parquet(feature_paths["features"])
-            .select("feature_id", "intensity", "rt_start", "rt_end", "mz_start", "mz_end")
+            .select(
+                "feature_id", "intensity", "rt", "mz",
+                "rt_start", "rt_end", "mz_start", "mz_end",
+            )
             .sort("intensity", descending=True)
             .collect()
         )
         _show_selected_feature(ctx, feature_paths)
     if can_draw:
+        extra = {}
+        if centers and "Centroids" in marks:
+            extra = {"centers": ("rt", "mz"), "rectangles": "Boxes" in marks}
         heatmap.set_boxes(
             boxes,
             x_range=("rt_start", "rt_end"),
@@ -220,6 +260,7 @@ def peak_map(ctx: ViewerContext) -> None:
             id_column="feature_id",
             selection="feature",
             label="Features",
+            **extra,
         )
     heatmap(key=f"{ctx.file_key}_heatmap", state_manager=ctx.state_manager, height=400)
 
