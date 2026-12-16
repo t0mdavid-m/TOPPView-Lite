@@ -198,12 +198,32 @@ def _show_selected_feature(ctx: ViewerContext, feature_paths: dict) -> None:
 FEATURE_MARKS = ["Centroids", "Boxes"]
 
 
-def _draws_centers(heatmap) -> bool:
-    """Whether this openms-insight draws a dot per box (set_boxes(centers=...))."""
+def _set_boxes_accepts(heatmap, option: str) -> bool:
+    """Whether this openms-insight's Heatmap.set_boxes() takes ``option``
+    (``centers`` draws a dot per box, ``text_column`` a hover text on it)."""
     try:
-        return "centers" in inspect.signature(heatmap.set_boxes).parameters
+        return option in inspect.signature(heatmap.set_boxes).parameters
     except (TypeError, ValueError):
         return False
+
+
+def _draws_centers(heatmap) -> bool:
+    """Whether this openms-insight draws a dot per box (set_boxes(centers=...))."""
+    return _set_boxes_accepts(heatmap, "centers")
+
+
+def feature_hover_text(features: pl.DataFrame) -> pl.Series:
+    """RT, m/z, intensity and charge of each feature, one line each."""
+    return features.select(
+        pl.format(
+            "Feature {}<br>RT {} min<br>m/z {}<br>Intensity {}<br>Charge {}",
+            pl.col("feature_id"),
+            pl.col("rt").round(2),
+            pl.col("mz").round(4),
+            pl.col("intensity").map_elements(lambda v: f"{v:.3g}", return_dtype=pl.Utf8),
+            pl.col("charge"),
+        ).alias("hover")
+    ).to_series()
 
 
 def _feature_marks(ctx: ViewerContext, centers: bool) -> list[str]:
@@ -242,7 +262,7 @@ def peak_map(ctx: ViewerContext) -> None:
         boxes = (
             pl.scan_parquet(feature_paths["features"])
             .select(
-                "feature_id", "intensity", "rt", "mz",
+                "feature_id", "intensity", "charge", "rt", "mz",
                 "rt_start", "rt_end", "mz_start", "mz_end",
             )
             .sort("intensity", descending=True)
@@ -253,6 +273,9 @@ def peak_map(ctx: ViewerContext) -> None:
         extra = {}
         if centers and "Centroids" in marks:
             extra = {"centers": ("rt", "mz"), "rectangles": "Boxes" in marks}
+            if _set_boxes_accepts(heatmap, "text_column"):
+                boxes = boxes.with_columns(feature_hover_text(boxes))
+                extra["text_column"] = "hover"
         heatmap.set_boxes(
             boxes,
             x_range=("rt_start", "rt_end"),

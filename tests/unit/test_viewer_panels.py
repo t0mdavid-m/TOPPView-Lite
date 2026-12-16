@@ -93,6 +93,7 @@ def test_peak_map_draws_features_most_intense_first(tmp_path, monkeypatch):
         {
             "feature_id": [0, 1],
             "intensity": [1.0, 5.0],
+            "charge": [2, 3],
             "rt": [1.2, 2.2],
             "mz": [401.0, 501.0],
             "rt_start": [1.0, 2.0],
@@ -139,7 +140,7 @@ def _features_parquet(tmp_path, monkeypatch, viewer_panels):
     parquet = tmp_path / "features.parquet"
     pl.DataFrame(
         {
-            "feature_id": [0], "intensity": [1.0], "rt": [1.2], "mz": [401.0],
+            "feature_id": [0], "intensity": [123456.0], "charge": [2], "rt": [1.2], "mz": [401.0],
             "rt_start": [1.0], "rt_end": [1.5], "mz_start": [400.0], "mz_end": [402.0],
         }
     ).write_parquet(parquet)
@@ -183,3 +184,34 @@ def test_peak_map_with_no_feature_marks_clears_the_boxes(tmp_path, monkeypatch):
     heatmap = _CenteredHeatmap()
     viewer_panels.peak_map(_ctx(tmp_path, heatmap, tmp_path / "run.featureXML"))
     assert heatmap.boxes is None
+
+
+class _TextHeatmap(_FakeHeatmap):
+    def set_boxes(self, boxes, centers=None, rectangles=True, text_column=None, **kwargs):
+        super().set_boxes(
+            boxes, centers=centers, rectangles=rectangles, text_column=text_column, **kwargs
+        )
+
+
+def test_peak_map_feature_dots_carry_their_details(tmp_path, monkeypatch):
+    from src.components import viewer_panels
+
+    _features_parquet(tmp_path, monkeypatch, viewer_panels)
+    monkeypatch.setattr(viewer_panels.st, "segmented_control", lambda *a, **k: ["Centroids"])
+    heatmap = _TextHeatmap()
+    viewer_panels.peak_map(_ctx(tmp_path, heatmap, tmp_path / "run.featureXML"))
+
+    assert heatmap.kwargs["text_column"] == "hover"
+    assert heatmap.boxes["hover"].to_list() == [
+        "Feature 0<br>RT 1.2 min<br>m/z 401.0<br>Intensity 1.23e+05<br>Charge 2"
+    ]
+
+
+def test_boxes_alone_carry_no_text(tmp_path, monkeypatch):
+    from src.components import viewer_panels
+
+    _features_parquet(tmp_path, monkeypatch, viewer_panels)
+    monkeypatch.setattr(viewer_panels.st, "segmented_control", lambda *a, **k: ["Boxes"])
+    heatmap = _TextHeatmap()
+    viewer_panels.peak_map(_ctx(tmp_path, heatmap, tmp_path / "run.featureXML"))
+    assert heatmap.kwargs["text_column"] is None
