@@ -41,3 +41,58 @@ def test_each_experiment_has_its_own_keys():
     assert ctx(1).file_key == "run_e1" and ctx(1).key("viewer_tools") == "viewer_tools_e1"
     # Two experiments of a five-file layout validate
     assert validate_layout([DEFAULT_LAYOUT, DEFAULT_LAYOUT], editor_catalog()) == ""
+
+
+def test_id_markers_sit_at_the_precursor_in_minutes():
+    import math
+
+    import polars as pl
+
+    from src.components.viewer_panels import id_markers
+
+    ids = pl.LazyFrame(
+        {
+            "id_idx": [0, 1, 2],
+            "rt": [120.0, math.nan, 30.0],
+            "precursor_mz": [500.25, 600.0, 450.5],
+            "sequence_display": ["PEPTIDE", "LOST", "M[+15.995]K"],
+            "charge": [2, 3, 1],
+        }
+    )
+    markers = id_markers(ids)
+    # An identification without an RT has no place on the map
+    assert markers["id_idx"].to_list() == [0, 2]
+    assert markers["rt_min"].to_list() == [2.0, 0.5]
+    assert markers["precursor_mz"].to_list() == [500.25, 450.5]
+    assert markers["label"].to_list() == ["PEPTIDE (2+)", "M[+15.995]K (1+)"]
+
+
+def test_markers_only_with_an_insight_that_draws_them():
+    from src.components.viewer_panels import _draws_markers
+
+    class Old:
+        pass
+
+    class WithBoxesOnly:
+        def set_boxes(self, boxes):
+            pass
+
+    class New:
+        def set_markers(self, markers, x_column="x", y_column="y", show_text=False):
+            pass
+
+    assert not _draws_markers(Old())
+    assert not _draws_markers(WithBoxesOnly())
+    assert _draws_markers(New())
+
+
+def test_identification_scan_is_its_linked_spectrum():
+    import polars as pl
+
+    from src.components.viewer_panels import identification_scan
+
+    ids = pl.LazyFrame({"id_idx": [0, 1], "scan_id": [287, -1]})
+    assert identification_scan(ids, 0) == 287
+    # Not linked to a spectrum, or not there at all
+    assert identification_scan(ids, 1) is None
+    assert identification_scan(ids, 5) is None
