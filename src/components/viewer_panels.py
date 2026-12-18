@@ -7,6 +7,7 @@ placed. A panel draws itself from ``ViewerContext`` and never assumes another
 panel was drawn before it.
 """
 
+import inspect
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -153,10 +154,103 @@ def chromatogram(ctx: ViewerContext) -> None:
     plots[kind](key=f"{ctx.file_key}_{kind}_plot", state_manager=ctx.state_manager, height=250)
 
 
-def peak_map(ctx: ViewerContext) -> None:
-    ctx.ms_components["heatmap"](
-        key=f"{ctx.file_key}_heatmap", state_manager=ctx.state_manager, height=400
+def _draws_markers(heatmap) -> bool:
+    """Whether this openms-insight's Heatmap can draw markers (set_markers())."""
+    try:
+        return "show_text" in inspect.signature(heatmap.set_markers).parameters
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
+def id_markers(identifications: pl.LazyFrame) -> pl.DataFrame:
+    """One marker per identification at its precursor: RT in minutes (the peak
+    map's axis), m/z, and the best hit's sequence and charge as its text."""
+    return (
+        identifications.filter(
+            pl.col("rt").is_not_nan() & pl.col("precursor_mz").is_not_nan()
+        )
+        .select(
+            pl.col("id_idx"),
+            (pl.col("rt") / 60.0).alias("rt_min"),
+            pl.col("precursor_mz"),
+            pl.format(
+                "{} ({}+)", pl.col("sequence_display"), pl.col("charge")
+            ).alias("label"),
+        )
+        .collect()
     )
+
+
+def _id_marker_options(ctx: ViewerContext) -> tuple[bool, bool]:
+    """Whether the identifications are drawn, and with their sequences."""
+    shown = st.segmented_control(
+        "Identifications",
+        ["Precursors", "Sequences"],
+        selection_mode="multi",
+        default=["Precursors"],
+        key=ctx.key("viewer_peak_map_ids"),
+        help="Precursors: a diamond at the RT and m/z of each identified "
+        "spectrum's precursor; click one to select the identification. "
+        "Sequences: write each one's peptide beside it.",
+    )
+    shown = list(shown or [])
+    return "Precursors" in shown, "Precursors" in shown and "Sequences" in shown
+
+
+def identification_scan(identifications: pl.LazyFrame, id_idx: Any) -> Optional[int]:
+    """The spectrum an identification belongs to, or None when it is not linked."""
+    scan = (
+        identifications.filter(pl.col("id_idx") == id_idx)
+        .select("scan_id")
+        .collect()
+    )
+    if scan.height and scan["scan_id"][0] is not None and scan["scan_id"][0] >= 0:
+        return int(scan["scan_id"][0])
+    return None
+
+
+def _show_selected_identification(ctx: ViewerContext) -> None:
+    """An identification picked on the peak map shows its spectrum, so the
+    identifications table, the sequence and the spectrum follow."""
+    state_manager = ctx.state_manager
+    selected = state_manager.get_selection("identification")
+    applied_key = f"viewer_applied_identification_{ctx.file_key}"
+    if selected is None or st.session_state.get(applied_key) == selected:
+        return
+    st.session_state[applied_key] = selected
+    scan = identification_scan(
+        pl.scan_parquet(ctx.id_paths["identifications"]), selected
+    )
+    if scan is not None and state_manager.get_selection("spectrum") != scan:
+        state_manager.set_selection("spectrum", scan)
+        state_manager.clear_selection("peak")
+        st.rerun()
+
+
+def peak_map(ctx: ViewerContext) -> None:
+    """MS1 peak map. With identifications, their precursors are drawn as
+    diamonds; clicking one selects the identification."""
+    heatmap = ctx.ms_components["heatmap"]
+    if ctx.has_ids and ctx.id_paths and _draws_markers(heatmap):
+        draw, sequences = _id_marker_options(ctx)
+        if draw:
+            _show_selected_identification(ctx)
+        markers = (
+            id_markers(pl.scan_parquet(ctx.id_paths["identifications"]))
+            if draw
+            else None
+        )
+        heatmap.set_markers(
+            markers,
+            x_column="rt_min",
+            y_column="precursor_mz",
+            id_column="id_idx",
+            text_column="label",
+            selection="identification",
+            label="Identifications",
+            show_text=sequences,
+        )
+    heatmap(key=f"{ctx.file_key}_heatmap", state_manager=ctx.state_manager, height=400)
 
 
 def spectra_table(ctx: ViewerContext) -> None:
