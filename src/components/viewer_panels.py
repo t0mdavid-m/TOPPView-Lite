@@ -7,6 +7,7 @@ placed. A panel draws itself from ``ViewerContext`` and never assumes another
 panel was drawn before it.
 """
 
+import inspect
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -22,6 +23,7 @@ from src.components.factory import (
     create_feature_table,
     create_mirror_plot,
 )
+from src.components.colormaps import COLORMAPS, colorscale
 from src.components.tool_panel import console_panel, operation_panel
 from src.export import export_table_selection, filtered_output_path, peak_window
 from src.preprocessing import ensure_chromatogram_input
@@ -153,10 +155,34 @@ def chromatogram(ctx: ViewerContext) -> None:
     plots[kind](key=f"{ctx.file_key}_{kind}_plot", state_manager=ctx.state_manager, height=250)
 
 
-def peak_map(ctx: ViewerContext) -> None:
-    ctx.ms_components["heatmap"](
-        key=f"{ctx.file_key}_heatmap", state_manager=ctx.state_manager, height=400
+def _sets_colorscale(heatmap) -> bool:
+    """Whether this openms-insight's Heatmap can change its colors without a
+    cache rebuild (set_colorscale())."""
+    try:
+        return "reversescale" in inspect.signature(heatmap.set_colorscale).parameters
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
+def _peak_map_colors(ctx: ViewerContext, heatmap) -> None:
+    """The color scale picked above the peak map, kept for the session."""
+    left, right, _ = st.columns([2, 1, 5], vertical_alignment="bottom")
+    name = left.selectbox(
+        "Colors",
+        COLORMAPS,
+        key=ctx.key("viewer_peak_map_colors"),
+        help="Color scale of the peak intensities. The zoom and the selection stay.",
     )
+    reverse = right.toggle("Reverse", key=ctx.key("viewer_peak_map_colors_reverse"))
+    heatmap.set_colorscale(colorscale(name, reverse=reverse))
+
+
+def peak_map(ctx: ViewerContext) -> None:
+    """MS1 peak map, drawn with the color scale picked above it."""
+    heatmap = ctx.ms_components["heatmap"]
+    if _sets_colorscale(heatmap):
+        _peak_map_colors(ctx, heatmap)
+    heatmap(key=f"{ctx.file_key}_heatmap", state_manager=ctx.state_manager, height=400)
 
 
 def spectra_table(ctx: ViewerContext) -> None:
