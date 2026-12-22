@@ -5,6 +5,7 @@ using the openms_insight patterns including cache reconstruction and
 LinePlot.from_sequence_view() for linked annotated spectrum display.
 """
 
+import inspect
 from pathlib import Path
 from typing import Dict, Optional, Any
 
@@ -416,16 +417,31 @@ def create_feature_table(
 CHROMATOGRAM_SPECTRUM_IDENTIFIER = "chromatogram_spectrum"
 
 
+#: State identifier the peak map keeps its zoom under (Insight's Heatmap default)
+PEAK_MAP_ZOOM_IDENTIFIER = "heatmap_zoom"
+
+
+def _series_plot_accepts(name: str) -> bool:
+    """Whether the installed SeriesPlot takes the keyword ``name``: older
+    builds pass unknown keywords into the cache configuration."""
+    return name in inspect.signature(SeriesPlot.__init__).parameters
+
+
 def create_chromatogram_components(
     paths: dict,
     im_info: dict,
     file_id: str = "",
+    spectrum_marker: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Create the MS1 TIC and BPC line plots.
 
     Clicking a point sets ``chromatogram_spectrum``; the viewer selects that
     MS1 spectrum (``spectrum``), so the spectra table, peak list and spectrum
-    plot follow. Insight reuses the on-disk cache
+    plot follow. ``spectrum_marker`` (``{"x": rt, "label": ...}``) marks a
+    spectrum shown that is not on the plot (an MS2 spectrum) with a dotted
+    line, and the retention time range the peak map is zoomed to is shaded.
+    Both are drawing options only, outside the plots' caches; an Insight
+    without them draws the plots as before. Insight reuses the on-disk cache
     when the configuration is unchanged, so calling this on every rerun is
     cheap.
 
@@ -436,6 +452,12 @@ def create_chromatogram_components(
     cache_path = str(paths["component_cache"])
     prefix = f"{file_id}_" if file_id else ""
     paths["component_cache"].mkdir(parents=True, exist_ok=True)
+
+    extras: Dict[str, Any] = {}
+    if _series_plot_accepts("window_identifier"):
+        extras["window_identifier"] = PEAK_MAP_ZOOM_IDENTIFIER
+    if spectrum_marker is not None and _series_plot_accepts("x_markers"):
+        extras["x_markers"] = [spectrum_marker]
 
     plots = {}
     for column, title, y_label in (
@@ -455,6 +477,7 @@ def create_chromatogram_components(
             y_label=y_label,
             mode="lines",
             show_legend=False,
+            **extras,
         )
     return plots
 
