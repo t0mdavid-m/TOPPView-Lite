@@ -148,6 +148,22 @@ def available_catalog(ctx: ViewerContext) -> List[Dict[str, Any]]:
 # =============================================================================
 
 
+def spectrum_marker(paths: Dict[str, Path], scan_id: Any) -> Optional[Dict[str, Any]]:
+    """The chromatogram's marker for a shown spectrum it does not plot (an MSn
+    spectrum): its retention time and MS level, or None."""
+    if scan_id is None:
+        return None
+    row = (
+        pl.scan_parquet(paths["metadata"])
+        .filter(pl.col("scan_id") == scan_id)
+        .select("retention_time", "ms_level")
+        .collect()
+    )
+    if row.is_empty() or row["ms_level"][0] == 1:
+        return None
+    return {"x": float(row["retention_time"][0]), "label": f"MS{row['ms_level'][0]}"}
+
+
 def chromatogram(ctx: ViewerContext) -> None:
     """TIC or BPC of the MS1 spectra. A click selects that MS1 spectrum."""
     ensure_chromatogram_input(ctx.paths, ctx.im_info)
@@ -171,7 +187,10 @@ def chromatogram(ctx: ViewerContext) -> None:
             CHROMATOGRAM_SPECTRUM_IDENTIFIER, current if on_plot else None
         )
 
-    plots = create_chromatogram_components(ctx.paths, ctx.im_info, ctx.file_id)
+    plots = create_chromatogram_components(
+        ctx.paths, ctx.im_info, ctx.file_id,
+        spectrum_marker=spectrum_marker(ctx.paths, current),
+    )
     kind = st.segmented_control(
         "Chromatogram",
         options=["tic", "bpc"],

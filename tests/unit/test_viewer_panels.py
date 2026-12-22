@@ -41,3 +41,20 @@ def test_each_experiment_has_its_own_keys():
     assert ctx(1).file_key == "run_e1" and ctx(1).key("viewer_tools") == "viewer_tools_e1"
     # Two experiments of a five-file layout validate
     assert validate_layout([DEFAULT_LAYOUT, DEFAULT_LAYOUT], editor_catalog()) == ""
+
+
+def test_chromatogram_marks_a_shown_msn_spectrum(tmp_path):
+    import polars as pl
+    from src.components.viewer_panels import spectrum_marker
+
+    metadata = tmp_path / "metadata.parquet"
+    pl.DataFrame(
+        {"scan_id": [1, 2, 3], "retention_time": [1.0, 1.5, 2.0], "ms_level": [1, 2, 3]}
+    ).write_parquet(metadata)
+    paths = {"metadata": metadata}
+    # MS1 spectra are on the plot already, which marks them itself
+    assert spectrum_marker(paths, 1) is None
+    assert spectrum_marker(paths, None) is None
+    assert spectrum_marker(paths, 99) is None
+    assert spectrum_marker(paths, 2) == {"x": 1.5, "label": "MS2"}
+    assert spectrum_marker(paths, 3) == {"x": 2.0, "label": "MS3"}

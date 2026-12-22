@@ -302,3 +302,33 @@ class TestReconstructIdComponents:
         # Check SequenceView
         sv_call = mock_sv.call_args
         assert "myfile_sequence_view" in sv_call.kwargs.get('cache_id', '')
+
+
+class TestChromatogramOverlays:
+    """The chromatogram's marker and shaded peak map range, when Insight has them."""
+
+    def _calls(self, accepts, marker, populated_cache):
+        from src.components import factory
+
+        plot = MagicMock()
+        with patch.object(factory, "SeriesPlot", plot), \
+                patch.object(factory, "_series_plot_accepts", side_effect=lambda name: accepts):
+            factory.create_chromatogram_components(
+                populated_cache, {"type": "none"}, "run", spectrum_marker=marker
+            )
+        return [call.kwargs for call in plot.call_args_list]
+
+    def test_marker_and_peak_map_range(self, populated_cache):
+        marker = {"x": 1.5, "label": "MS2"}
+        for kwargs in self._calls(True, marker, populated_cache):
+            assert kwargs["x_markers"] == [marker]
+            assert kwargs["window_identifier"] == "heatmap_zoom"
+
+    def test_no_marker_without_a_spectrum(self, populated_cache):
+        for kwargs in self._calls(True, None, populated_cache):
+            assert "x_markers" not in kwargs
+            assert kwargs["window_identifier"] == "heatmap_zoom"
+
+    def test_older_insight_gets_neither(self, populated_cache):
+        for kwargs in self._calls(False, {"x": 1.5, "label": "MS2"}, populated_cache):
+            assert "x_markers" not in kwargs and "window_identifier" not in kwargs
