@@ -20,6 +20,7 @@ from src.components.factory import (
     MIRROR_BOTTOM_IDENTIFIER,
     create_chromatogram_components,
     create_feature_table,
+    create_id_meta_table,
     create_mirror_plot,
 )
 from src.components.tool_panel import console_panel, operation_panel
@@ -31,6 +32,8 @@ from src.preprocessing.features import (
     find_matching_featurexml,
     get_feature_cache_paths,
 )
+from src.preprocessing.id_meta import ensure_id_meta, read_meta_titles
+from src.preprocessing.identification import find_matching_idxml
 from src.preprocessing.mirror import ensure_mirror_input
 
 # name -> label, group, and when the component is offered ("always", "ids",
@@ -252,6 +255,30 @@ def sequence_view(ctx: ViewerContext) -> None:
 
 
 def id_table(ctx: ViewerContext) -> None:
+    """Identifications of the selected spectrum; with "Meta values" on, every
+    meta value of the identification and of its first hit as a column."""
+    show_meta = st.toggle(
+        "Meta values",
+        key=ctx.key(f"{ctx.selected_file.stem}_id_meta_values"),
+        help="Scores and flags the search engine or rescoring stored with each "
+        "identification (ID) and its best hit (hit), such as q-value or PEP.",
+    )
+    idxml_path = find_matching_idxml(ctx.selected_file, ctx.workspace) if show_meta else None
+    if idxml_path is not None:
+        meta_path, rebuilt = ensure_id_meta(idxml_path, ctx.id_paths)
+        titles = read_meta_titles(meta_path)
+        if titles:
+            table = create_id_meta_table(
+                str(ctx.id_paths["identifications"]),
+                str(meta_path),
+                titles,
+                ctx.cache_path,
+                ctx.file_id,
+                regenerate_cache=rebuilt,
+            )
+            table(key=f"{ctx.file_key}_id_meta_table", state_manager=ctx.state_manager, height=450)
+            return
+        st.caption(f"{idxml_path.name} stores no meta values.")
     ctx.id_components["id_table"](
         key=f"{ctx.file_key}_id_table", state_manager=ctx.state_manager, height=300
     )

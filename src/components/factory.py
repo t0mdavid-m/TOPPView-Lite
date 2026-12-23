@@ -197,6 +197,22 @@ def create_ms_components(
     }
 
 
+# Columns of the Identifications table, with or without meta values
+ID_TABLE_COLUMNS = [
+    {"field": "sequence_display", "title": "Sequence", "headerTooltip": True},
+    {
+        "field": "score",
+        "title": "Score",
+        "sorter": "number",
+        "hozAlign": "right",
+        "formatter": "money",
+        "formatterParams": {"precision": 2, "symbol": ""},
+    },
+    {"field": "charge", "title": "z", "sorter": "number", "hozAlign": "right"},
+    {"field": "protein_accession", "title": "Protein", "headerTooltip": True},
+]
+
+
 def create_id_components(
     paths: dict,
     id_paths: dict,
@@ -277,19 +293,7 @@ def create_id_components(
         cache_path=cache_path,
         filters={"spectrum": "scan_id"},
         interactivity={"identification": "id_idx"},
-        column_definitions=[
-            {"field": "sequence_display", "title": "Sequence", "headerTooltip": True},
-            {
-                "field": "score",
-                "title": "Score",
-                "sorter": "number",
-                "hozAlign": "right",
-                "formatter": "money",
-                "formatterParams": {"precision": 2, "symbol": ""},
-            },
-            {"field": "charge", "title": "z", "sorter": "number", "hozAlign": "right"},
-            {"field": "protein_accession", "title": "Protein", "headerTooltip": True},
-        ],
+        column_definitions=ID_TABLE_COLUMNS,
         index_field="id_idx",
         title="Identifications",
         server_side_pagination=True,
@@ -351,6 +355,56 @@ def create_id_components(
         "sequence_view": sequence_view,
         "annotated_spectrum_plot": annotated_spectrum_plot,
     }
+
+
+def create_id_meta_table(
+    identifications_parquet: str,
+    meta_parquet: str,
+    titles: list,
+    cache_path: str,
+    file_id: str = "",
+    regenerate_cache: bool = False,
+) -> Table:
+    """The Identifications table with one more column per meta value.
+
+    ``meta_parquet`` holds ``id_idx`` and ``meta_0``, ``meta_1``, ... whose
+    titles are ``titles`` (``src.preprocessing.id_meta``). It shares the
+    ``identification`` selection and the ``spectrum`` filter with the plain
+    table, so either can be shown.
+    """
+    prefix = f"{file_id}_" if file_id else ""
+    meta = pl.scan_parquet(meta_parquet)
+    schema = meta.collect_schema()
+    data = pl.scan_parquet(identifications_parquet).join(meta, on="id_idx", how="left")
+    columns = list(ID_TABLE_COLUMNS)
+    for i, title in enumerate(titles):
+        field = f"meta_{i}"
+        column = {"field": field, "title": title, "headerTooltip": True}
+        if schema.get(field) == pl.Int64:
+            column.update({"sorter": "number", "hozAlign": "right"})
+        elif schema.get(field) == pl.Float64:
+            column.update(
+                {
+                    "sorter": "number",
+                    "hozAlign": "right",
+                    "formatter": "money",
+                    "formatterParams": {"precision": 4, "symbol": ""},
+                }
+            )
+        columns.append(column)
+    return Table(
+        cache_id=f"{prefix}id_meta_table",
+        data=data,
+        cache_path=cache_path,
+        filters={"spectrum": "scan_id"},
+        interactivity={"identification": "id_idx"},
+        column_definitions=columns,
+        index_field="id_idx",
+        title="Identifications",
+        regenerate_cache=regenerate_cache,
+        server_side_pagination=True,
+        page_size=100,
+    )
 
 
 def create_feature_table(
