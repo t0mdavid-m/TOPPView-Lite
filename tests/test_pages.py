@@ -37,6 +37,7 @@ def test_tools_console_only_in_local_app(online, has_console, tmp_path, monkeypa
     at.session_state.settings["test"] = True
     at.session_state.settings["online_deployment"] = online
     at.session_state["controllo"] = True  # captcha solved
+    at.session_state["tracking_consent"] = {"matomo": False}  # consent banner answered
     at.session_state.settings["workspaces_dir"] = str(tmp_path)
     at.secrets["workspace"] = "test"
     at.run(timeout=60)

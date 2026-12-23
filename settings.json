@@ -28,6 +28,9 @@
     "contributors": {
         "enabled": true
     },
+    "captcha": {
+        "enabled": true
+    },
     "online_deployment": false,
     "enable_workspaces": true,
     "test": true,
@@ -62,6 +65,12 @@
         "local": "auto",
         "online": "auto"
     },
+    "preload": [
+        "polars",
+        "pandas",
+        "pyopenms",
+        "openms_insight"
+    ],
     "data_import": {
         "enabled": true,
         "max_download_gb_online": 50,
