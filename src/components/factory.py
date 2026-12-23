@@ -5,6 +5,7 @@ using the openms_insight patterns including cache reconstruction and
 LinePlot.from_sequence_view() for linked annotated spectrum display.
 """
 
+import inspect
 from pathlib import Path
 from typing import Dict, Optional, Any
 
@@ -15,6 +16,72 @@ from src.common.plot_style import spectrum_styling
 # Identifier the viewer keeps equal to "identification" for the mirror's bottom half.
 # MirrorPlot needs disjoint identifiers for its two halves.
 MIRROR_BOTTOM_IDENTIFIER = "mirror_identification"
+
+# Cache ids of the spectra tables. The filter options are part of a table's cached
+# configuration, and the viewer reconstructs a table from its cache by id, so a
+# change of the options needs a new id.
+SPECTRA_TABLE_ID = "spectra_table_v4"
+SPECTRA_TABLE_WITH_IDS_ID = "spectra_table_with_ids_v4"
+
+
+def _table_accepts(name: str) -> bool:
+    """Whether the installed openms-insight Table takes the argument ``name``."""
+    return name in inspect.signature(Table.__init__).parameters
+
+
+def spectra_table_filters(with_ids: bool = False) -> Dict[str, Any]:
+    """Filter options of the spectra table: which spectra it lists.
+
+    Ready-made filters in the table's filter dialog keep the MS1 spectra, the
+    fragment spectra or (with identifications) the identified spectra. The
+    retention time, precursor m/z and peak count can be limited to a range, and
+    the search box finds spectra by their name. The filtering runs on the
+    server over every spectrum, so paging follows it.
+
+    Returns no options when the installed openms-insight predates them (0.7.6).
+    """
+    if not _table_accepts("filter_presets"):
+        return {}
+    presets = [
+        {
+            "id": "ms1",
+            "label": "MS1 spectra",
+            "column": "ms_level",
+            "op": "==",
+            "value": 1,
+            "help": "Only survey scans",
+        },
+        {
+            "id": "msn",
+            "label": "Fragment spectra (MS2 and higher)",
+            "column": "ms_level",
+            "op": ">=",
+            "value": 2,
+        },
+    ]
+    numeric = {
+        "retention_time": {"op": ">="},
+        "precursor_mz": {"op": ">="},
+        "num_peaks": {"op": ">=", "suggestions": [10, 100]},
+    }
+    if with_ids:
+        presets.append(
+            {
+                "id": "identified",
+                "label": "Identified spectra",
+                "column": "num_ids",
+                "op": ">=",
+                "value": 1,
+                "help": "Spectra with at least one identification in the idXML",
+            }
+        )
+        numeric["num_ids"] = {"op": ">=", "suggestions": [1, 2]}
+    return {
+        "filter_presets": presets,
+        "numeric_filters": numeric,
+        "search": ["name"],
+        "search_placeholder": "Spectrum name",
+    }
 
 # openms-insight 0.4.0 calls _get_render_key() on every rendered component, but
 # SequenceView does not subclass BaseComponent and lacks it, so rendering it raises
@@ -80,7 +147,7 @@ def create_ms_components(
     # Spectra Table (basic, without ID counts)
     spectra_filters = {"im_dimension": "im_id"} if use_im_filter else None
     spectra_table = Table(
-        cache_id=f"{prefix}spectra_table",
+        cache_id=f"{prefix}{SPECTRA_TABLE_ID}",
         data_path=str(paths["spectra_table"]),
         cache_path=cache_path,
         filters=spectra_filters,
@@ -106,6 +173,7 @@ def create_ms_components(
             {"field": "charge", "title": "z", "sorter": "number", "width": 50},
             {"field": "num_peaks", "title": "# Peaks", "sorter": "number", "width": 80},
         ],
+        **spectra_table_filters(with_ids=False),
         title="Spectra",
         index_field="scan_id",
         go_to_fields=["scan_id", "name"],
@@ -235,7 +303,7 @@ def create_id_components(
     # Spectra Table with ID counts
     spectra_filters = {"im_dimension": "im_id"} if use_im_filter else None
     spectra_table_with_ids = Table(
-        cache_id=f"{prefix}spectra_table_with_ids",
+        cache_id=f"{prefix}{SPECTRA_TABLE_WITH_IDS_ID}",
         data_path=str(paths["spectra_table_with_ids"]),
         cache_path=cache_path,
         filters=spectra_filters,
@@ -262,6 +330,7 @@ def create_id_components(
             {"field": "num_peaks", "title": "# Peaks", "sorter": "number", "width": 80},
             {"field": "num_ids", "title": "# IDs", "sorter": "number", "width": 60},
         ],
+        **spectra_table_filters(with_ids=True),
         title="Spectra",
         index_field="scan_id",
         go_to_fields=["scan_id", "name"],
@@ -481,7 +550,7 @@ def reconstruct_ms_components(
         except Exception:
             pass  # IM table may not exist
 
-    spectra_table = Table(cache_id=f"{prefix}spectra_table", cache_path=cache_path)
+    spectra_table = Table(cache_id=f"{prefix}{SPECTRA_TABLE_ID}", cache_path=cache_path)
     peaks_table = Table(cache_id=f"{prefix}peaks_table", cache_path=cache_path)
     spectrum_plot = LinePlot(cache_id=f"{prefix}spectrum_plot", cache_path=cache_path)
     heatmap = Heatmap(cache_id=f"{prefix}peaks_heatmap", cache_path=cache_path)
@@ -511,7 +580,7 @@ def reconstruct_id_components(
     prefix = f"{file_id}_" if file_id else ""
 
     spectra_table_with_ids = Table(
-        cache_id=f"{prefix}spectra_table_with_ids",
+        cache_id=f"{prefix}{SPECTRA_TABLE_WITH_IDS_ID}",
         cache_path=cache_path
     )
     id_table = Table(cache_id=f"{prefix}id_table", cache_path=cache_path)
