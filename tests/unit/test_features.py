@@ -7,11 +7,13 @@ import polars as pl
 import pyopenms as oms
 
 from src.preprocessing.features import (
+    ensure_feature_hulls,
     extract_featurexml_to_parquet,
     feature_cache_is_valid,
     find_matching_featurexml,
     get_feature_cache_paths,
     link_features_to_ms1,
+    load_feature_hulls,
     load_features,
 )
 
@@ -73,3 +75,54 @@ def test_extract_and_cache_validity(tmp_path, sample_metadata_df):
     df = extract_featurexml_to_parquet(path, paths, metadata)
     assert feature_cache_is_valid(path, paths)
     assert "apex_scan_id" in df.columns
+
+
+def _write_hull_featurexml(path: Path) -> None:
+    """One feature with two mass traces (a triangle and a quadrangle), one
+    with a hull too small to be a shape, one without hulls."""
+    feature_map = oms.FeatureMap()
+    shapes = [
+        [[[600.0, 500.0], [612.0, 500.0], [606.0, 500.01]],
+         [[600.0, 500.5], [612.0, 500.5], [612.0, 500.51], [600.0, 500.51]]],
+        [[[900.0, 600.0], [906.0, 600.0]]],
+        [],
+    ]
+    for index, hulls in enumerate(shapes):
+        feature = oms.Feature()
+        feature.setRT(600.0 + 300 * index)
+        feature.setMZ(500.0 + 100 * index)
+        convex = []
+        for points in hulls:
+            hull = oms.ConvexHull2D()
+            hull.setHullPoints(np.array(points, dtype=np.float32))
+            convex.append(hull)
+        feature.setConvexHulls(convex)
+        feature_map.push_back(feature)
+    oms.FeatureXMLFile().store(str(path), feature_map)
+
+
+def test_load_feature_hulls_flat_polygons_in_minutes(tmp_path):
+    path = tmp_path / "run.featureXML"
+    _write_hull_featurexml(path)
+
+    hulls = load_feature_hulls(path)
+
+    assert hulls["feature_id"].to_list() == [0, 1, 2]
+    first = hulls["hulls"][0].to_list()
+    assert [len(polygon) for polygon in first] == [6, 8]
+    np.testing.assert_allclose(first[0][:4], [10.0, 500.0, 10.2, 500.0], rtol=1e-6)
+    # Fewer than three points is no shape; a feature without hulls keeps none
+    assert hulls["hulls"][1].to_list() == []
+    assert hulls["hulls"][2].to_list() == []
+
+
+def test_ensure_feature_hulls_writes_once(tmp_path):
+    path = tmp_path / "run.featureXML"
+    _write_hull_featurexml(path)
+    paths = get_feature_cache_paths(tmp_path, path)
+
+    target = ensure_feature_hulls(path, paths)
+    assert target == paths["hulls"] and target.exists()
+    written = target.stat().st_mtime_ns
+    assert ensure_feature_hulls(path, paths).stat().st_mtime_ns == written
+    assert pl.read_parquet(target).height == 3

@@ -122,3 +122,56 @@ def test_peak_map_works_with_an_insight_without_boxes(tmp_path):
 
     viewer_panels.peak_map(_ctx(tmp_path, OldHeatmap(), tmp_path / "run.featureXML"))
     assert OldHeatmap.rendered
+
+
+class _OutlineHeatmap(_FakeHeatmap):
+    def set_boxes(self, boxes, outline_column=None, **kwargs):
+        self.boxes = boxes
+        self.kwargs = {"outline_column": outline_column, **kwargs}
+
+
+def _hull_setup(tmp_path, monkeypatch, hulls_on):
+    import polars as pl
+
+    from src.components import viewer_panels
+
+    parquet = tmp_path / "features.parquet"
+    pl.DataFrame(
+        {
+            "feature_id": [0, 1], "intensity": [1.0, 5.0],
+            "rt_start": [1.0, 2.0], "rt_end": [1.5, 2.5],
+            "mz_start": [400.0, 500.0], "mz_end": [402.0, 502.0],
+        }
+    ).write_parquet(parquet)
+    hulls = tmp_path / "feature_hulls.parquet"
+    pl.DataFrame(
+        {"feature_id": [0, 1], "hulls": [[[1.0, 400.0, 1.5, 400.0, 1.2, 402.0]], []]},
+        schema={"feature_id": pl.Int64, "hulls": pl.List(pl.List(pl.Float64))},
+    ).write_parquet(hulls)
+    monkeypatch.setattr(
+        viewer_panels.st, "toggle",
+        lambda label, *a, **k: hulls_on if label == "Convex hulls" else True,
+    )
+    monkeypatch.setattr(
+        viewer_panels, "_feature_paths",
+        lambda ctx, consume=False: ({"features": parquet, "hulls": hulls}, False),
+    )
+    monkeypatch.setattr(viewer_panels, "ensure_feature_hulls", lambda path, paths: hulls)
+    monkeypatch.setattr(viewer_panels, "_show_selected_feature", lambda ctx, paths: None)
+    heatmap = _OutlineHeatmap()
+    viewer_panels.peak_map(_ctx(tmp_path, heatmap, tmp_path / "run.featureXML"))
+    return heatmap
+
+
+def test_peak_map_draws_convex_hulls(tmp_path, monkeypatch):
+    heatmap = _hull_setup(tmp_path, monkeypatch, hulls_on=True)
+    assert heatmap.kwargs["outline_column"] == "hulls"
+    # Most intense first; a feature without hulls keeps its rectangle
+    assert heatmap.boxes["feature_id"].to_list() == [1, 0]
+    assert heatmap.boxes["hulls"].to_list() == [[], [[1.0, 400.0, 1.5, 400.0, 1.2, 402.0]]]
+
+
+def test_peak_map_rectangles_when_hulls_are_off(tmp_path, monkeypatch):
+    heatmap = _hull_setup(tmp_path, monkeypatch, hulls_on=False)
+    assert heatmap.kwargs["outline_column"] is None
+    assert "hulls" not in heatmap.boxes.columns
