@@ -102,6 +102,18 @@ SHELL ["mamba", "run", "-n", "streamlit-env", "/bin/bash", "-c"]
 RUN git clone --depth=1 -b ${OPENMS_BRANCH} --single-branch ${OPENMS_REPO} /OpenMS
 WORKDIR /OpenMS
 
+# OpenMS's built-in Thermo .raw reader (openms-thermo-bridge, OpenMS 3.6 and
+# newer) is built against the .NET host and runs on a .NET 8 or newer runtime.
+# The .NET SDK it is built with is the one OpenMS pins in
+# tools/ci/install_dotnet_sdk_linux.sh (with checksums, for x64 and arm64);
+# it stays in the image as the runtime FileConverter starts. An OpenMS without
+# the script has no such reader and is built without it (WITH_THERMO_RAW below).
+RUN if [ -f tools/ci/install_dotnet_sdk_linux.sh ]; then \
+        bash tools/ci/install_dotnet_sdk_linux.sh /usr/share/dotnet && /usr/share/dotnet/dotnet --info; \
+    fi
+ENV DOTNET_ROOT=/usr/share/dotnet DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+ENV PATH="${PATH}:/usr/share/dotnet"
+
 # Python packages for the pyOpenMS build, as the checked-out source lists them.
 # OpenMS 3.6 builds pyOpenMS with nanobind (build requirements in
 # src/pyOpenMS/pyproject.toml); earlier versions with autowrap and Cython
@@ -142,8 +154,11 @@ WORKDIR /
 # Options a version does not know are ignored with a warning, so one command
 # serves 3.5 and 3.6+: OPENMS_USE_VCPKG=OFF takes the system packages,
 # WITH_UV=OFF builds against this Python instead of a uv-made venv, and
-# WITH_THERMO_RAW=OFF leaves out the .NET Thermo reader (FileConverter converts
-# Thermo RAW files with ThermoRawFileParser and mono, installed below).
+# WITH_THERMO_RAW builds the built-in Thermo reader wherever the .NET SDK was
+# installed above. CommandExecutor.convert_to_mzml() names that reader, so a
+# .raw file gives the same mzML here as in the desktop apps;
+# ThermoRawFileParser on mono (installed below) is the fallback of an OpenMS
+# without it.
 SHELL ["/bin/bash", "-c"]
 RUN cmake -S /OpenMS -B /openms-build \
         -DCMAKE_BUILD_TYPE='Release' \
@@ -152,7 +167,7 @@ RUN cmake -S /OpenMS -B /openms-build \
         -DBOOST_USE_STATIC=OFF \
         -DOPENMS_USE_VCPKG=OFF \
         -DWITH_UV=OFF \
-        -DWITH_THERMO_RAW=OFF \
+        -DWITH_THERMO_RAW=$([ -x /usr/share/dotnet/dotnet ] && echo ON || echo OFF) \
         -DPYOPENMS=ON \
         -DPY_MEMLEAK_DISABLE=On \
         -DPython_EXECUTABLE=/root/miniforge3/envs/streamlit-env/bin/python
@@ -183,9 +198,16 @@ SHELL ["mamba", "run", "-n", "streamlit-env", "/bin/bash", "-c"]
 RUN pip install /pyopenms-wheel/*.whl && rm -rf /pyopenms-wheel
 
 # Install other dependencies (excluding pyopenms)
-COPY requirements.txt ./requirements.txt
+COPY requirements.txt requirements-app.tx[t] requirements-nodeps.tx[t] ./
 RUN grep -Ev '^pyopenms([=<>!~].*)?$' requirements.txt > requirements_cleaned.txt && mv requirements_cleaned.txt requirements.txt
-RUN pip install -r requirements.txt
+# The app's own Python packages, in its optional requirements-app.txt (it owns
+# that file, so template syncs never touch it), resolved together with
+# requirements.txt. Packages whose own pins conflict with the app's (numpy<2
+# next to pyOpenMS 3.6, for example) go one per line in its optional
+# requirements-nodeps.txt and are installed without their dependencies;
+# requirements.txt or requirements-app.txt lists those they need.
+RUN pip install -r requirements.txt $([ -f requirements-app.txt ] && echo -r requirements-app.txt)
+RUN if [ -f requirements-nodeps.txt ]; then pip install --no-deps -r requirements-nodeps.txt; fi
 
 WORKDIR /
 RUN mkdir openms
@@ -198,15 +220,14 @@ ENV PATH="/openms/bin/:${PATH}"
 RUN cp -r openms-build/lib /openms/lib
 ENV LD_LIBRARY_PATH="/openms/lib/:/root/miniforge3/envs/streamlit-env/lib"
 
-# Copy share folder, add to PATH, remove source directory.
-# From OpenMS 3.6 on the TOPP tool registry (share/OpenMS/TOOLS/*.tsv) is
-# generated into the build directory, not kept in the source tree. Without it
-# every TOPP tool aborts on start ("The TOPP tool registry ... is empty"), so
-# it is copied next to the source share.
-RUN cp -r OpenMS/share/OpenMS /openms/share \
-    && if [ -d openms-build/share/OpenMS/TOOLS ]; then \
-        mkdir -p /openms/share/TOOLS && cp -r openms-build/share/OpenMS/TOOLS/. /openms/share/TOOLS/; \
-    fi
+# Keep the source data (including older releases' examples), then merge the
+# installed share component: it also owns generated tool registries, Thermo
+# managed assemblies, and their licenses. These must survive build-tree cleanup.
+RUN cp -r OpenMS/share/OpenMS /openms/share && \
+    openms_share_stage=$(mktemp -d) && \
+    cmake --install /openms-build --component share --prefix "$openms_share_stage" && \
+    cp -a "$openms_share_stage/share/OpenMS/." /openms/share/ && \
+    rm -rf "$openms_share_stage"
 RUN rm -rf OpenMS
 ENV OPENMS_DATA_PATH="/openms/share/"
 
@@ -223,7 +244,15 @@ RUN python -c "import pyopenms; print('pyOpenMS', pyopenms.__version__, pyopenms
             echo "$tool -write_ini failed:"; cat "/tmp/$tool.log"; exit 1; \
         fi; \
         rm -f "/tmp/$tool.ini" "/tmp/$tool.log"; \
-    done
+    done \
+    && if [ -x /usr/share/dotnet/dotnet ]; then \
+        FileConverter -write_ini /tmp/FileConverter.ini > /dev/null 2>&1; \
+        grep -q 'name="reader".*inprocess' /tmp/FileConverter.ini \
+            || { echo "FileConverter has no built-in Thermo reader"; exit 1; }; \
+        test -f /openms/share/openms_thermo_bridge/managed/ThermoWrapperManaged.runtimeconfig.json \
+            || { echo "The built-in Thermo reader's managed assemblies are missing"; exit 1; }; \
+        rm -f /tmp/FileConverter.ini; \
+    fi
 
 # Prepare and run streamlit app.
 FROM compile-openms AS run-app
@@ -239,6 +268,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends redis-server ng
 RUN apt-get update && apt-get install -y --no-install-recommends mono-complete \
     && rm -rf /var/lib/apt/lists/* \
     && mono --version
+
+# Thermo's notice and license terms for RawFileReader (in ThermoRawFileParser),
+# next to its THERMO_LICENSE. The About dialog lists it with the folder's other
+# license files, and the entrypoint prints it when the container starts.
+COPY docker/THERMO-NOTICE.txt /thirdparty/ThermoRawFileParser/NOTICE.txt
 
 # Command line tools an app installs from conda-forge (SIRIUS, for example),
 # one package spec per line in its optional conda-requirements.txt. Python
@@ -259,12 +293,6 @@ RUN touch /tmp/app-env/conda-requirements.txt \
         py="$(python -c 'import platform; print(platform.python_version())')"; \
         mamba install -y -n streamlit-env -c conda-forge --file /tmp/app-env/conda-specs.txt "python=${py}=*_cpython"; \
     fi && rm -rf /tmp/app-env
-
-# Create Redis data directory. Default 0755 root-owned is enough: the docker
-# entrypoint runs as root (can write regardless of mode), and the apptainer
-# entrypoint relocates Redis state to /tmp/openms-runtime-* so this dir is
-# never written under apptainer.
-RUN mkdir -p /var/lib/redis
 
 # Pre-create bind-mount targets so apptainer/singularity has a real attach
 # point. Docker auto-creates missing `-v` targets, but singularity uses a
@@ -299,8 +327,6 @@ COPY contributors.json /app/contributors.json
 COPY .streamlit/ /app/.streamlit/
 COPY clean-up-workspaces.py /app/clean-up-workspaces.py
 
-# add cron job to the crontab
-RUN echo "0 3 * * * /root/miniforge3/envs/streamlit-env/bin/python /app/clean-up-workspaces.py >> /app/clean-up-workspaces.log 2>&1" | crontab -
 
 # Set default worker count (can be overridden via environment variable)
 ENV RQ_WORKER_COUNT=1
@@ -333,11 +359,14 @@ RUN jq '.online_deployment = true' settings.json > tmp.json && mv tmp.json setti
 # the user starts the container with `-v /host/path:/mounted-data`.
 RUN jq '.local_data_dir = "/mounted-data"' settings.json > tmp.json && mv tmp.json settings.json
 
-# Download the Windows installer of the latest release, if it has one.
+# Download the Windows installer of the latest release, if it has one, or of
+# the release RELEASE_TAG names (CI passes the tag of a release build, which
+# build-desktop-app.yaml starts once that release's installers are uploaded).
 # The token arrives as a BuildKit secret (`--secret id=github_token,env=GITHUB_TOKEN`),
 # so it is never written to the image or its build cache. INSTALLER_REFRESH
 # (CI passes the run id) re-runs this step on every build, as the token used to.
 ARG INSTALLER_REFRESH
+ARG RELEASE_TAG
 # Declared again: a build argument does not reach a later stage on its own.
 ARG GITHUB_USER
 ARG GITHUB_REPO
@@ -345,12 +374,24 @@ RUN --mount=type=secret,id=github_token \
     repo="${GITHUB_USER:-$(jq -r '."github-user"' settings.json)}/${GITHUB_REPO:-$(jq -r '."repository-name"' settings.json)}"; \
     if [ -s /run/secrets/github_token ]; then \
         echo "GitHub token secret is set, proceeding to download the release asset..."; \
-        GH_TOKEN="$(cat /run/secrets/github_token)" gh release download -R "$repo" -p "*-Setup.exe" -O /app/OpenMS-App-Setup.exe \
-            || echo "The latest release has no Windows installer, skipping."; \
+        GH_TOKEN="$(cat /run/secrets/github_token)" gh release download $RELEASE_TAG -R "$repo" -p "*-Setup.exe" -O /app/OpenMS-App-Setup.exe \
+            || echo "The release ${RELEASE_TAG:-(latest)} has no Windows installer, skipping."; \
     else \
         echo "No github_token secret, skipping the release asset download."; \
     fi
 
+# Run as an unprivileged user, uid 1000, the user the Kubernetes manifests
+# name too. What the entrypoint writes (Redis data, the nginx configuration,
+# pid files) goes to /var/lib/openms, and a new volume on
+# /workspaces-streamlit-template starts out owned by this user. A volume
+# made for an image that ran as root is handed over once
+# (docs/deployment.md, "Running as a non-root user").
+RUN userdel -r ubuntu 2>/dev/null || true \
+    && groupadd -g 1000 openms \
+    && useradd -u 1000 -g 1000 -m -s /bin/bash openms \
+    && mkdir -p /var/lib/openms \
+    && chown 1000:1000 /var/lib/openms /workspaces-streamlit-template
+USER 1000:1000
 
 # Run app as container entrypoint.
 EXPOSE $PORT

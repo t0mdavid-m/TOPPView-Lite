@@ -81,14 +81,14 @@ def execute_workflow(
         _update_progress(job, 0.0, "Initializing workflow...")
 
         # Import required modules
-        from src.workflow.CommandExecutor import CommandExecutor
-        from src.workflow.FileManager import FileManager
-        from src.workflow.ParameterManager import ParameterManager
-        from src.workflow.Logger import Logger
-        from src.workflow.RunManager import RunManager
-
         # Load the workflow class dynamically
         import importlib
+
+        from src.workflow.CommandExecutor import CommandExecutor
+        from src.workflow.FileManager import FileManager, cache_path_for
+        from src.workflow.Logger import Logger
+        from src.workflow.ParameterManager import ParameterManager
+        from src.workflow.RunManager import RunManager
         module = importlib.import_module(workflow_module)
         WorkflowClass = getattr(module, workflow_class)
 
@@ -129,13 +129,25 @@ def execute_workflow(
             results_dir = runs.results_dir(run_id)
         else:
             results_dir = workflow_path / "results"
-        file_manager = FileManager(workflow_path, results_dir)
+        file_manager = FileManager(
+            workflow_path, results_dir,
+            cache_path=cache_path_for(
+                workflow_path, getattr(WorkflowClass, "share_cache", False)
+            ),
+        )
         parameter_manager = ParameterManager(workflow_path)
         # run_topp / run_python read the parameters through the
         # ParameterManager while the run goes on: the same file as above.
         parameter_manager.params_file = params_file
         executor = CommandExecutor(workflow_path, logger, parameter_manager)
         executor.pid_dir.mkdir(parents=True, exist_ok=True)
+        if job is not None:
+            # Record the work-horse too, not only its native tool children.
+            # Local queue recovery must not admit another analysis in the
+            # gaps between commands while this worker is still active.
+            from src.workflow.process_state import register_process_marker
+
+            register_process_marker(executor.pid_dir / str(os.getpid()), os.getpid())
 
         _update_progress(job, 0.1, "Starting workflow execution...")
 
@@ -166,6 +178,10 @@ def execute_workflow(
         if job is not None and getattr(job, "timeout", None):
             from src.workflow.job_timeout import format_duration
             logger.log(f"Time limit of this run: {format_duration(job.timeout)}")
+
+        # Files an import is still downloading may be selected already: the
+        # run's first step is waiting for them.
+        _wait_for_downloads(workflow_path, params, logger, executor, job)
 
         _update_progress(job, 0.15, "Executing workflow steps...")
 
@@ -268,16 +284,24 @@ def _is_timeout(e: BaseException) -> bool:
 
 
 def _end_tools(pid_dir: Path) -> None:
-    """SIGTERM the tools a run started (pids/<pid>), which outlive a timed-out job."""
+    """SIGTERM the tools a run started (pids/<pid>), which outlive a timed-out job.
+
+    Only processes whose marker proves they are the ones this run started are
+    signalled (a reused PID is left alone), and never this work-horse itself,
+    whose own marker sits in the same folder.
+    """
     import signal
+    from src.workflow.process_state import pid_markers, signal_owned_process
     try:
-        pids = [int(p.name) for p in pid_dir.iterdir() if p.name.isdigit()]
+        markers = pid_markers(pid_dir)
     except OSError:
         return
-    for pid in pids:
+    for marker in markers:
+        if marker.name == str(os.getpid()):
+            continue
         try:
-            os.kill(pid, signal.SIGTERM)
-        except (OSError, ProcessLookupError):
+            signal_owned_process(marker, signal.SIGTERM)
+        except PermissionError:
             pass
 
 
@@ -290,3 +314,41 @@ def _update_progress(job, progress: float, step: str) -> None:
             job.save_meta()
         except Exception:
             pass  # Ignore errors updating progress
+
+
+def _wait_for_downloads(workflow_path: Path, params: dict, logger, executor, job=None) -> None:
+    """Wait for the files of a running import that the run's settings use.
+
+    Shown on the Run page as the run's first step ("Download"), one entry per
+    file. Raises WorkflowExecutionError naming each file that did not arrive.
+    """
+    from src.data_import import pending
+
+    paths = pending.awaited(workflow_path, params)
+    if not paths:
+        return
+    logger.log(f"Waiting for {len(paths)} file(s) still downloading...", 0)
+    _update_progress(job, 0.12, "Waiting for downloads...")
+    progress = executor.progress
+    step = progress.start_step(
+        "Download", [Path(p).name for p in paths], kind="download"
+    )
+    index = {p: i for i, p in enumerate(paths)}
+    for i in range(len(paths)):
+        progress.file_started(step, i)
+
+    def arrived(path):
+        progress.file_finished(step, index[path], ok=True)
+
+    missing = pending.wait_for(
+        workflow_path, paths, log=lambda m: logger.log(m, 1), on_arrived=arrived
+    )
+    for path, why in missing.items():
+        progress.file_finished(step, index[path], ok=False, returncode=1,
+                               output=[f"{Path(path).name}: {why}"])
+    progress.end_step(step)
+    if missing:
+        names = "; ".join(f"{Path(p).name} ({why})" for p, why in missing.items())
+        logger.log(f"ERROR: Not downloaded: {names}", 0)
+        raise WorkflowExecutionError(f"Files the run needs were not downloaded: {names}")
+    logger.log(f"All {len(paths)} file(s) downloaded.", 0)

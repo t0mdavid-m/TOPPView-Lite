@@ -3,6 +3,7 @@
 A local HTTP server stands in for the object stores. It can refuse Range
 requests, drop the connection partway through a file, and redirect.
 """
+import base64
 import gzip
 import hashlib
 import io
@@ -269,6 +270,138 @@ def test_checksum_mismatch_is_an_error(tmp_path, server):
     assert status["state"] == "failed" and "checksum" in status["errors"][0]
 
 
+def _file_item(server, name, data):
+    server.add("/" + name, data)
+    return {"id": name, "name": name, "path": name, "kind": "file", "size": len(data),
+            "target": "mzML-files",
+            "files": [{"path": name, "size": len(data), "url": server.url("/" + name)}]}
+
+
+def _failing_fetch(monkeypatch, fails):
+    """``fetch`` that raises for an item's first ``fails[name]`` attempts;
+    returns the order in which items were attempted."""
+    order, original = [], job._Job.fetch
+
+    def fetch(self, item, f, dest, base=0):
+        order.append(item["name"])
+        if fails.get(item["name"], 0) > 0:
+            fails[item["name"]] -= 1
+            raise IOError("HTTP 503")
+        return original(self, item, f, dest, base)
+
+    monkeypatch.setattr(job._Job, "fetch", fetch)
+    return order
+
+
+def test_failed_file_is_tried_again_after_the_others(tmp_path, server, monkeypatch):
+    t = targets(tmp_path)
+    items = [_file_item(server, n, MZML_A) for n in ("a.mzML", "b.mzML", "c.mzML")]
+    order = _failing_fetch(monkeypatch, {"a.mzML": 2})
+    status = job.run_import(str(Path(tmp_path, "job")), items, t, guard=False, parallel=1)
+    assert order == ["a.mzML", "b.mzML", "c.mzML", "a.mzML", "a.mzML"]
+    assert status["state"] == "done" and not status["errors"] and not status["failed"]
+    assert sorted(e["name"] for e in status["imported"]) == ["a.mzML", "b.mzML", "c.mzML"]
+    assert status["done_items"] == 3 and not status["retrying"]
+    assert "attempt 1 of 3, tried again" in Path(tmp_path, "job", "import.log").read_text()
+
+
+def test_a_file_fails_after_three_attempts(tmp_path, server, monkeypatch):
+    t = targets(tmp_path)
+    items = [_file_item(server, n, MZML_A) for n in ("a.mzML", "b.mzML")]
+    order = _failing_fetch(monkeypatch, {"a.mzML": 99})
+    status = job.run_import(str(Path(tmp_path, "job")), items, t, guard=False, parallel=1)
+    assert order == ["a.mzML", "b.mzML", "a.mzML", "a.mzML"]
+    assert status["state"] == "done"
+    assert status["failed"] == {"a.mzML": "HTTP 503"}
+    assert status["errors"] == ["a.mzML: HTTP 503"]
+    assert [e["name"] for e in status["imported"]] == ["b.mzML"]
+    assert status["done_items"] == 2
+
+
+def test_a_failed_archive_publishes_none_of_its_members(tmp_path, server, monkeypatch):
+    t = targets(tmp_path)
+    data = tar_bytes({"a.mzML": MZML_A, "b.mzML.gz": b"not gzip"})
+    items = [{**_file_item(server, "set.tar", data), "kind": "archive", "target": "*"}]
+    status = job.run_import(str(Path(tmp_path, "job")), items, t, guard=False, parallel=1)
+    assert list(status["failed"]) == ["set.tar"]
+    assert not status["imported"]
+    # Three attempts, and no copy of the member that unpacked fine
+    assert sorted(p.name for p in Path(t["mzML-files"]["dir"]).glob("a*")) == []
+
+
+def test_an_unexpected_error_fails_the_item_and_ends_the_import(tmp_path, server, monkeypatch):
+    t = targets(tmp_path)
+    items = [_file_item(server, n, MZML_A) for n in ("a.mzML", "b.mzML")]
+
+    def boom(self, item, attempt=1):
+        if item["name"] == "a.mzML":
+            raise OSError("import.log is read-only")
+        return original(self, item, attempt)
+
+    original = job._Job.run_item
+    monkeypatch.setattr(job._Job, "run_item", boom)
+    status = job.run_import(str(Path(tmp_path, "job")), items, t, guard=False, parallel=2)
+    assert status["failed"] == {"a.mzML": "import.log is read-only"}
+    assert [e["name"] for e in status["imported"]] == ["b.mzML"]
+
+
+def test_a_folder_changed_while_a_file_downloads_is_kept(tmp_path, server):
+    from src.workflow.InputFolders import load_folders, save_folders
+
+    t = targets(tmp_path, None)
+    for target in t.values():
+        target["dir"] = str(Path(tmp_path, "wf", "input-files", Path(target["dir"]).name))
+    items = [{**_file_item(server, "a.mzML", MZML_A), "dest_name": "a.mzML"}]
+    save_folders(Path(tmp_path, "wf"), "mzML-files", {"a.mzML": "Control"})
+    status = job.run_import(str(Path(tmp_path, "wf", "link-import")), items, t,
+                            guard=False, folder="PXD000001")
+    assert status["state"] == "done", status["errors"]
+    assert load_folders(Path(tmp_path, "wf"), "mzML-files") == {"a.mzML": "Control"}
+
+
+def test_imported_files_are_put_in_the_folder_of_the_dataset(tmp_path, server):
+    from src.workflow.InputFolders import load_folders, save_folders
+
+    t = targets(tmp_path, None)
+    for target in t.values():
+        target["dir"] = str(Path(tmp_path, "wf", "input-files", Path(target["dir"]).name))
+    save_folders(Path(tmp_path, "wf"), "mzML-files", {"mine.mzML": "Own"})
+    items = [_file_item(server, "a.mzML", MZML_A),
+             {**_file_item(server, "set.tar", tar_bytes({"b.mzML": MZML_A})),
+              "kind": "archive"}]
+    job_dir = Path(tmp_path, "wf", "link-import")
+    status = job.run_import(str(job_dir), items, t, guard=False, folder="PXD000001")
+    assert status["state"] == "done", status["errors"]
+    assert load_folders(Path(tmp_path, "wf"), "mzML-files") == {
+        "a.mzML": "PXD000001", "b.mzML": "PXD000001", "mine.mzML": "Own"}
+
+
+def test_start_import_files_the_named_files_before_they_arrive(tmp_path, monkeypatch):
+    from src.workflow.InputFolders import load_folders
+
+    monkeypatch.setattr(job.multiprocessing, "Process", lambda **kw: type(
+        "P", (), {"start": lambda self: None})())
+    t = targets(tmp_path)
+    for target in t.values():
+        target["dir"] = str(Path(tmp_path, "wf", "input-files", Path(target["dir"]).name))
+    items = [{"id": "x", "name": "a.mzML", "path": "a.mzML", "kind": "file", "size": 1,
+              "target": "mzML-files", "files": []}]
+    job_dir = Path(tmp_path, "wf", "link-import")
+    job.start_import(job_dir, items, t, guard=False, folder="PXD000001")
+    assert load_folders(Path(tmp_path, "wf"), "mzML-files") == {"a.mzML": "PXD000001"}
+    request = json.loads(Path(job_dir, "request.json").read_text())
+    assert request["folder"] == "PXD000001"
+
+
+def test_import_from_a_link_without_a_dataset_adds_no_folder(tmp_path, server):
+    from src.workflow.InputFolders import folders_path
+
+    t = targets(tmp_path)
+    items = [_file_item(server, "a.mzML", MZML_A)]
+    job.run_import(str(Path(tmp_path, "link-import")), items, t, guard=False)
+    assert not folders_path(tmp_path).exists()
+
+
 def example_files(tmp_path, *names):
     """Example files as the upload widget keeps them: sources plus copies in the folder."""
     source_dir = Path(tmp_path, "example-data")
@@ -530,6 +663,138 @@ def test_onedrive_personal_folder_is_walked(monkeypatch):
         ("run1.mzML", "file"), ("sample.d", "folder"), ("db.fasta", "file")]
 
 
+BROWSER_LINK = (
+    "https://onedrive.live.com/?id=1D8EB194B8DEBA10%21sd26d79411a4f42da8b76ddbc5749bc14"
+    "&cid=1D8EB194B8DEBA10&ithint=folder&redeem=aHR0cHM6Ly8xZHJ2Lm1zL2YvYy8xZDhlYjE5NGI4ZGViYTEw"
+    "L0lnQkJlVzNTVHhyYVFvdDIzYnhYU2J3VUFmWWZ4SGxQY2pQZ1NtaUpCZjd6dlpNP2U9ZzNLcEIz&migratedtospo=true")
+SHARE_LINK = "https://1drv.ms/f/c/1d8eb194b8deba10/IgBBeW3STxraQot23bxXSbwUAfYfxHlPcjPgSmiJBf7zvZM?e=g3KpB3"
+
+
+def test_onedrive_browser_address_gives_the_sharing_link():
+    assert sources.sharing_link(BROWSER_LINK) == SHARE_LINK
+    assert sources.sharing_link(SHARE_LINK) == SHARE_LINK
+    assert sources.sharing_link("https://onedrive.live.com/?id=A&cid=B") == "https://onedrive.live.com/?id=A&cid=B"
+    # A redeem value that is not a OneDrive link is not followed
+    bad = base64.b64encode(b"http://169.254.169.254/").decode()
+    assert sources.sharing_link(f"https://onedrive.live.com/?redeem={bad}").startswith("https://onedrive.live.com/")
+
+
+def test_onedrive_malformed_redeem_keeps_the_link():
+    bad = base64.b64encode(b"http://[abc").decode()
+    link = f"https://onedrive.live.com/?redeem={bad}"
+    assert sources.sharing_link(link) == link
+
+
+@pytest.mark.parametrize("body", [["TOK"], "TOK", {"token": 5}, {}])
+def test_onedrive_token_reply_that_is_not_a_token(monkeypatch, body):
+    monkeypatch.setattr(sources, "_badger", {})
+
+    class S:
+        def post(self, *a, **kw):
+            class R:
+                def raise_for_status(self):
+                    pass
+
+                def json(self):
+                    return body
+            return R()
+    with pytest.raises(ValueError):
+        sources._badger_headers(S())
+
+
+def test_onedrive_listing_page_that_is_not_an_object():
+    with pytest.raises(ValueError):
+        sources._page_items(["x"])
+    assert sources._page_items({"value": [1]}) == ([1], None)
+
+
+def test_onedrive_children_falls_back_after_a_malformed_drive_page(monkeypatch):
+    share = sources._Share(api=sources.ONEDRIVE_API, headers={}, id="s!1")
+    item = {"id": "F1", "parentReference": {"driveId": "D1"}}
+
+    def fake_json(session, url, headers=None, **kw):
+        if "/drives/" in url:
+            return ["not", "a", "page"]
+        return {"value": [{"name": "a.mzML"}], "@odata.nextLink": None}
+    monkeypatch.setattr(sources, "_json", fake_json)
+    assert sources._onedrive_children(None, share, item) == ([{"name": "a.mzML"}], None)
+
+
+class _TokenSession:
+    def __init__(self):
+        self.posts = []
+
+    def post(self, url, json=None, headers=None, **kw):
+        self.posts.append((url, json, headers))
+
+        class R:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"token": "TOK"}
+        return R()
+
+
+def test_onedrive_folder_shared_since_the_move_to_sharepoint(monkeypatch):
+    """New personal shares answer only with the anonymous visitor token."""
+    monkeypatch.setattr(sources, "_badger", {})
+    api = sources.ONEDRIVE_API
+    sid = sources.share_id(SHARE_LINK)
+    seen = []
+
+    def fake_json(session, url, headers=None, **kw):
+        seen.append((url, dict(headers or {})))
+        if not headers:
+            raise requests.HTTPError("401 Unauthorized")
+        assert headers == {"Authorization": "Badger TOK", "Prefer": "autoredeem"}
+        pages = {
+            f"{api}/shares/{sid}/root?$expand=children": {
+                "name": "Spectra", "folder": {"childCount": 2},
+                "children": [
+                    {"name": "a.mzML", "size": 4, "file": {}, "@content.downloadUrl": "https://dl.example/a"},
+                    {"name": "raw", "id": "R1", "folder": {"childCount": 1},
+                     "parentReference": {"driveId": "1d8eb194b8deba10"}},
+                ]},
+            f"{api}/drives/1d8eb194b8deba10/items/R1/children": {"value": [
+                {"name": "b.raw", "size": 9, "file": {}, "@content.downloadUrl": "https://dl.example/b"}]},
+        }
+        return pages[url]
+
+    monkeypatch.setattr(sources, "_json", fake_json)
+    monkeypatch.setattr(sources, "_open_archives", lambda session, listing: None)
+    session = _TokenSession()
+    listing = sources.resolve(session, BROWSER_LINK)
+    assert listing.title == "OneDrive: Spectra"
+    assert [(f.path, f.url) for f in listing.files] == [
+        ("a.mzML", "https://dl.example/a"), ("raw/b.raw", "https://dl.example/b")]
+    assert seen[0] == (f"{api}/shares/{sid}/root?$expand=children", {})
+    assert session.posts == [(sources.BADGER_TOKEN_URL, {"appId": sources.BADGER_APP_UUID},
+                              {"AppId": sources.BADGER_APP_ID, "Accept": "application/json"})]
+
+
+def test_onedrive_personal_content_api_is_tried_last(monkeypatch):
+    monkeypatch.setattr(sources, "_badger", {})
+    sid = sources.share_id(SHARE_LINK)
+    personal = sources.ONEDRIVE_PERSONAL_API
+
+    def fake_json(session, url, headers=None, **kw):
+        if not url.startswith(personal):
+            raise requests.HTTPError("403")
+        return {
+            f"{personal}/shares/{sid}/driveitem?$expand=children": {
+                "name": "Spectra", "folder": {}, "children": [
+                    {"name": "sub", "id": "S", "folder": {}, "parentReference": {"driveId": "d"}}]},
+            f"{personal}/shares/{sid}/items/S/children": {"value": [
+                {"name": "c.mzML", "size": 1, "file": {}, "@content.downloadUrl": "https://dl.example/c"}]},
+        }.get(url) or (_ for _ in ()).throw(requests.HTTPError("404"))
+
+    monkeypatch.setattr(sources, "_json", fake_json)
+    monkeypatch.setattr(sources, "_open_archives", lambda session, listing: None)
+    listing = sources.resolve(_TokenSession(), SHARE_LINK)
+    assert [(f.path, f.url) for f in listing.files] == [("sub/c.mzML", "https://dl.example/c")]
+
+
 def test_sharepoint_file_link_is_fetched_with_download(monkeypatch):
     def no_api(session, url, **kw):
         raise AssertionError("SharePoint links must not go to the shares API")
@@ -578,7 +843,7 @@ def test_pride_dataset(monkeypatch):
         "https://www.ebi.ac.uk/pride/ws/archive/v3/projects/PXD000001": {
             "title": "Top-down test", "projectDescription": "Two runs.",
             "organisms": [{"name": "Escherichia coli"}], "instruments": [{"name": "Orbitrap Eclipse"}]},
-        "https://www.ebi.ac.uk/pride/ws/archive/v3/projects/PXD000001/files": [
+        "https://www.ebi.ac.uk/pride/ws/archive/v3/projects/PXD000001/files/all": [
             {"fileName": name, "fileSizeBytes": 10, "checksum": "",
              "publicFileLocations": [
                  {"value": "prd_ascp@fasp.ebi.ac.uk:pride/data/archive/2012/03/PXD000001/" + name},
@@ -604,6 +869,28 @@ def test_pride_dataset(monkeypatch):
         ("ms", False), ("ms", True), ("ms", True), ("db", True), ("ms", False), ("ms", True)]
 
 
+def test_pride_files_fall_back_to_pages(monkeypatch):
+    base = "https://www.ebi.ac.uk/pride/ws/archive/v3/projects/PXD000003"
+    entries = [{"fileName": f"run{i}.mzML", "fileSizeBytes": 1,
+                "publicFileLocations": [{"value": f"ftp://ftp.pride.ebi.ac.uk/x/run{i}.mzML"}]}
+               for i in range(250)]
+    calls = []
+
+    def answer(session, url, params=None, **kw):
+        calls.append(url)
+        if url == base:
+            return {"title": "Paged"}
+        if url == base + "/files/all":
+            raise LookupError("404")
+        page = params["page"]
+        return entries[page * 100:(page + 1) * 100]
+    monkeypatch.setattr(sources, "_json", answer)
+    monkeypatch.setattr(sources, "_open_archives", lambda session, listing: None)
+    listing = sources.resolve(plain(), "PXD000003")
+    assert len(listing.files) == 250
+    assert calls.count(base + "/files") == 3
+
+
 def test_unknown_pride_dataset_is_explained(monkeypatch):
     def missing(session, url, **kw):
         raise LookupError("404")
@@ -614,7 +901,7 @@ def test_unknown_pride_dataset_is_explained(monkeypatch):
 
 def test_large_pride_dataset_starts_unticked(monkeypatch):
     base = "https://www.ebi.ac.uk/pride/ws/archive/v3/projects/PXD000002"
-    pages = {base: {"title": "Big"}, base + "/files": [
+    pages = {base: {"title": "Big"}, base + "/files/all": [
         {"fileName": f"run{i}.raw", "fileSizeBytes": 2 * 10**9,
          "publicFileLocations": [{"value": f"ftp://ftp.pride.ebi.ac.uk/x/run{i}.raw"}]}
         for i in range(30)]}
@@ -649,3 +936,125 @@ def test_pride_example_comes_from_settings(monkeypatch):
     assert ui.pride_example() == "PXD000001"
     monkeypatch.setattr(ui, "settings", lambda: {"pride_example": "PXD078120"})
     assert ui.pride_example() == "PXD078120"
+
+
+def test_pride_tab_opens_with_the_example_accession_filled_in(tmp_path):
+    from streamlit.testing.v1 import AppTest
+
+    def page(workflow_dir):
+        import streamlit as st
+        from src.data_import import ui
+        st.session_state["settings"] = {"data_import": {"enabled": True,
+                                                         "pride_example": "PXD078120"}}
+        ui.link_import_section(workflow_dir, {"ms": {"name": "MS data", "file_types": ["mzML"],
+                                                     "dir": workflow_dir, "fallback": []}},
+                               source=ui.PRIDE)
+
+    at = AppTest.from_function(page, args=(str(tmp_path),)).run()
+    assert not at.exception
+    assert at.text_input[0].value == "PXD078120"
+
+
+def _items(*specs):
+    return [{"id": str(n), "name": name, "path": name, "kind": kind, "size": 1, "files": []}
+            for n, (name, kind) in enumerate(specs)]
+
+
+def test_ticked_files_go_to_their_listed_upload(monkeypatch):
+    from src.data_import import ui
+    items = _items(("a.mzML", "file"), ("db.fasta", "file"), ("x.zip", "archive"), ("y.txt", "file"))
+    goes = ["MS data", "Database", ui.UNPACK, ui.SKIP]
+    names = {"ms": "MS data", "db": "Database"}
+    monkeypatch.setattr(ui.st, "selectbox", lambda *a, **k: "As listed")
+    chosen = ui._destination_override(items, [0, 1, 2, 3], goes, names,
+                                      {v: k for k, v in names.items()}, "p", "l")
+    assert [(c["name"], c["target"]) for c in chosen] == [
+        ("a.mzML", "ms"), ("db.fasta", "db"), ("x.zip", "*")]
+
+
+def test_ticked_files_can_all_go_to_another_upload(monkeypatch):
+    from src.data_import import ui
+    items = _items(("a.mzML", "file"), ("x.zip", "archive"))
+    names = {"ms": "MS data", "db": "Database"}
+    monkeypatch.setattr(ui.st, "selectbox", lambda *a, **k: "Database")
+    chosen = ui._destination_override(items, [0, 1], ["MS data", ui.UNPACK], names,
+                                      {v: k for k, v in names.items()}, "p", "l")
+    assert [c["target"] for c in chosen] == ["db", "db"]
+    monkeypatch.setattr(ui.st, "selectbox", lambda *a, **k: ui.UNPACK)
+    chosen = ui._destination_override(items, [0, 1], ["MS data", ui.UNPACK], names,
+                                      {v: k for k, v in names.items()}, "p", "l")
+    assert [c["target"] for c in chosen] == ["ms", "*"]
+
+
+# ---------------------------------------------------------------------------
+# Large files over several connections
+# ---------------------------------------------------------------------------
+
+def test_segments_split_only_large_files(monkeypatch):
+    from src.data_import import download as dl
+    monkeypatch.setattr(dl, "SEGMENT_SIZE", 100)
+    assert dl.segments(150, 4) == [(0, 150)]
+    parts = dl.segments(1000, 2)
+    assert len(parts) == 4 and parts[0] == (0, 250) and sum(n for _, n in parts) == 1000
+    assert [s for s, _ in parts] == [0, 250, 500, 750]
+    assert len(dl.segments(10_000, 4)) == 8  # twice the connections, each at least SEGMENT_SIZE
+
+
+def test_large_file_is_fetched_in_ranges_over_several_connections(tmp_path, server, monkeypatch):
+    from src.data_import import download as dl
+    monkeypatch.setattr(dl, "SEGMENT_SIZE", 100_000)
+    server.add("/big.mzML", MZML_B)
+    t = targets(tmp_path)
+    items = [{"id": "x", "name": "big.mzML", "path": "big.mzML", "kind": "file", "size": len(MZML_B),
+              "target": "mzML-files",
+              "files": [{"path": "big.mzML", "size": len(MZML_B), "url": server.url("/big.mzML"),
+                         "md5": hashlib.md5(MZML_B).hexdigest()}]}]
+    status = job.run_import(str(Path(tmp_path, "job")), items, t, guard=False, connections=4)
+    assert status["state"] == "done", status["errors"]
+    assert Path(t["mzML-files"]["dir"], "big.mzML").read_bytes() == MZML_B
+    ranges = [r for p, r in server.requests if p == "/big.mzML" and r and r != "bytes=0-0"]
+    assert len(ranges) == 8  # 1 MB in 8 ranges of 125 kB
+    assert not list(Path(tmp_path, "job").rglob("*.seg*"))
+
+
+def test_ranges_resume_and_retry_on_their_own(tmp_path, server, monkeypatch):
+    from src.data_import import download as dl
+    monkeypatch.setattr(dl, "SEGMENT_SIZE", 200_000)
+    server.add("/big.mzML", MZML_B)
+    dest = Path(tmp_path, "big.mzML")
+    dl.segment_path(dest, 0).write_bytes(MZML_B[:250_000])  # finished in an earlier run
+    server.cut_once["/big.mzML"] = 100_000  # the next range breaks once
+    seen = []
+    path, md5 = dl.download_parallel(plain(), server.url("/big.mzML"), dest, len(MZML_B),
+                                     connections=2, etag=server.etags["/big.mzML"],
+                                     on_progress=seen.append, sleep=lambda s: None)
+    assert path.read_bytes() == MZML_B and md5 == hashlib.md5(MZML_B).hexdigest()
+    assert not any(r and r.startswith("bytes=0-") and r != "bytes=0-0" for _, r in server.requests)
+    assert seen[-1] == len(MZML_B)
+
+
+def test_parallel_checksum_mismatch_is_an_error(tmp_path, server, monkeypatch):
+    from src.data_import import download as dl
+    monkeypatch.setattr(dl, "SEGMENT_SIZE", 100_000)
+    server.add("/big.mzML", MZML_B)
+    t = targets(tmp_path)
+    items = [{"id": "x", "name": "big.mzML", "path": "big.mzML", "kind": "file", "size": len(MZML_B),
+              "target": "mzML-files",
+              "files": [{"path": "big.mzML", "size": len(MZML_B), "url": server.url("/big.mzML"),
+                         "md5": "0" * 32}]}]
+    status = job.run_import(str(Path(tmp_path, "job")), items, t, guard=False)
+    assert status["state"] == "failed" and "checksum" in status["errors"][0]
+
+
+def test_server_without_ranges_gets_one_connection(tmp_path, server, monkeypatch):
+    from src.data_import import download as dl
+    monkeypatch.setattr(dl, "SEGMENT_SIZE", 100_000)
+    server.add("/big.mzML", MZML_B)
+    server.ranges = False
+    t = targets(tmp_path)
+    items = [{"id": "x", "name": "big.mzML", "path": "big.mzML", "kind": "file", "size": len(MZML_B),
+              "target": "mzML-files",
+              "files": [{"path": "big.mzML", "size": len(MZML_B), "url": server.url("/big.mzML")}]}]
+    status = job.run_import(str(Path(tmp_path, "job")), items, t, guard=False)
+    assert status["state"] == "done"
+    assert Path(t["mzML-files"]["dir"], "big.mzML").read_bytes() == MZML_B

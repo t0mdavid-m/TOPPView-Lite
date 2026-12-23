@@ -75,7 +75,12 @@ pick() {
 if [[ $platform == windows ]]; then
   if [[ -n "${local_asset:-}" ]]; then
     asset=$local_asset
-    unzip -q "$dl/$asset" -d "$dl/root"
+    # Git for Windows no longer ships unzip on every runner image; 7-Zip is on all of them.
+    if command -v unzip >/dev/null; then
+      unzip -q "$dl/$asset" -d "$dl/root"
+    else
+      7z x -y -bd -o"$(cygpath -w "$dl/root")" "$(cygpath -w "$dl/$asset")" >/dev/null
+    fi
     pkg=$(dirname "$(find "$dl/root" -maxdepth 3 -type d -name bin -path '*openms-package/bin' | head -n 1)")
   else
     # CPack names the Windows installer OpenMS-<version>-Win64.exe.
@@ -219,8 +224,11 @@ if [[ -d "$thirdparty" ]]; then
       SageAdapter) keep+=" Sage " ;;
       SpectraSTSearchAdapter) keep+=" SpectraST " ;;
       XTandemAdapter) keep+=" XTandem " ;;
-      # Thermo .raw input (CommandExecutor.convert_to_mzml).
-      FileConverter) keep+=" ThermoRawFileParser " ;;
+      # Thermo .raw input (CommandExecutor.convert_to_mzml) is read with the
+      # built-in reader and the .NET runtime of stage-dotnet.sh; only an
+      # OpenMS without it falls back to ThermoRawFileParser.
+      FileConverter)
+        [[ -d "$out/share/OpenMS/openms_thermo_bridge/managed" ]] || keep+=" ThermoRawFileParser " ;;
     esac
   done
   for d in "$thirdparty"/*/; do
@@ -231,6 +239,12 @@ if [[ -d "$thirdparty" ]]; then
     fi
   done
   echo "THIRDPARTY: $(ls "$thirdparty" | tr '\n' ' ')"
+fi
+# FileConverter's built-in Thermo reader is the only user of
+# openms_thermo_bridge; without the tool, stage-dotnet.sh then stages no .NET.
+if [[ " ${tools[*]} " != *" FileConverter "* && -d "$out/share/OpenMS/openms_thermo_bridge" ]]; then
+  echo "Leaving out openms_thermo_bridge (no FileConverter)"
+  rm -rf "$out/share/OpenMS/openms_thermo_bridge"
 fi
 libs=$(find "$out/openms" -type f \( -name '*.dll' -o -name '*.dylib' -o -name '*.so*' \) | wc -l)
 echo "Staged ${#tools[@]} TOPP tools and $libs libraries from $asset"

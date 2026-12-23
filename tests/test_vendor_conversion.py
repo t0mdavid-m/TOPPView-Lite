@@ -35,7 +35,7 @@ if _original_pyopenms is None:
 
 from src.workflow.ParameterManager import ParameterManager
 from src.workflow.CommandExecutor import CommandExecutor
-from src.workflow.vendor_files import extract_bruker_zip, vendor_format
+from src.workflow.vendor_files import extract_bruker_zip, thermo_reader_available, vendor_format
 
 if _original_streamlit is not None:
     sys.modules["streamlit"] = _original_streamlit
@@ -101,6 +101,46 @@ def test_raw_is_converted_with_fileconverter(tmp_path):
     assert not Path(io["out"][0]).exists()
 
 
+def _fileconverter_ini(path, restrictions):
+    """A FileConverter .ini holding only RawToMzML:reader, or nothing with None."""
+    item = (
+        f'<ITEM name="reader" value="external" type="string" restrictions="{restrictions}" />'
+        if restrictions is not None else ""
+    )
+    path.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?><PARAMETERS version="1.7.0">'
+        '<NODE name="FileConverter"><NODE name="1">'
+        f'<NODE name="RawToMzML">{item}</NODE>'
+        "</NODE></NODE></PARAMETERS>"
+    )
+    return path
+
+
+@pytest.mark.parametrize(
+    "restrictions, available",
+    [("external,inprocess", True), ("external", False), (None, False)],
+)
+def test_thermo_reader_available_reads_the_valid_strings(tmp_path, restrictions, available):
+    ini = _fileconverter_ini(tmp_path / "FileConverter.ini", restrictions)
+    assert thermo_reader_available(ini) is available
+    assert thermo_reader_available(tmp_path / "missing.ini") is False
+
+
+@pytest.mark.parametrize(
+    "restrictions, params",
+    [("external,inprocess", {"RawToMzML:reader": "inprocess"}), ("external", {})],
+)
+def test_raw_conversion_names_the_built_in_reader(tmp_path, restrictions, params):
+    raw = tmp_path / "run1.raw"
+    raw.write_text("raw")
+    executor = _executor(tmp_path)
+    ini = _fileconverter_ini(executor.parameter_manager.ini_dir / "FileConverter.ini", restrictions)
+    executor.parameter_manager.create_ini = MagicMock(return_value=ini.exists())
+
+    assert executor.convert_to_mzml([str(raw)])
+    assert executor.run_topp.call_args.kwargs["custom_params"] == params
+
+
 def test_d_folder_is_converted_with_the_python_tool(tmp_path):
     d = tmp_path / "run2.d"
     d.mkdir()
@@ -125,6 +165,61 @@ def test_conversion_is_reused_until_the_input_changes(tmp_path):
 
     later = time.time() + 10
     os.utime(raw, (later, later))
+    executor.convert_to_mzml([str(raw)])
+    assert executor.run_topp.call_count == 2
+
+
+def test_mzml_of_another_reader_is_converted_again(tmp_path):
+    raw = tmp_path / "run1.raw"
+    raw.write_text("raw")
+    executor = _executor(tmp_path)
+    executor.thermo_reader_args = MagicMock(return_value={})
+    executor.convert_to_mzml([str(raw)])
+    assert executor.run_topp.call_count == 1
+
+    # The same app now reads with the built-in reader: the cached mzML is stale.
+    executor.thermo_reader_args = MagicMock(return_value={"RawToMzML:reader": "inprocess"})
+    executor.convert_to_mzml([str(raw)])
+    assert executor.run_topp.call_count == 2
+    executor.convert_to_mzml([str(raw)])
+    assert executor.run_topp.call_count == 2
+    stamp = tmp_path / "converted-mzML" / ".run1.mzML.reader"
+    assert stamp.read_text() == "inprocess"
+
+
+@pytest.mark.parametrize(
+    "default, retried",
+    [("external", True), ("inprocess", False)],
+)
+def test_built_in_reader_failure_falls_back_to_the_default_reader(tmp_path, default, retried):
+    raw = tmp_path / "run1.raw"
+    raw.write_text("raw")
+    executor = _executor(tmp_path)
+    executor.thermo_reader_args = MagicMock(return_value={"RawToMzML:reader": "inprocess"})
+    ini = _fileconverter_ini(executor.parameter_manager.ini_dir / "FileConverter.ini", "external,inprocess")
+    ini.write_text(ini.read_text().replace('value="external"', f'value="{default}"'))
+
+    def fake_topp(tool, input_output, custom_params={}, tool_instance_name=None):
+        if custom_params.get("RawToMzML:reader") == "inprocess":
+            return False  # no .NET runtime
+        Path(input_output["out"][0]).write_text("converted")
+        return True
+
+    executor.run_topp = MagicMock(side_effect=fake_topp)
+    result = executor.convert_to_mzml([str(raw)])
+    calls = [c.kwargs["custom_params"] for c in executor.run_topp.call_args_list]
+    if not retried:
+        # The default is the built-in reader too: a retry would fail the same way.
+        assert result is None
+        assert calls == [{"RawToMzML:reader": "inprocess"}]
+        return
+    assert result == [str(tmp_path / "converted-mzML" / "run1.mzML")]
+    # The retry names the default reader, so a stored reader cannot replace it.
+    assert calls == [{"RawToMzML:reader": "inprocess"}, {"RawToMzML:reader": "external"}]
+    stamp = tmp_path / "converted-mzML" / ".run1.mzML.reader"
+    assert stamp.read_text() == "fallback:external"
+
+    # The next run keeps that mzML instead of failing over again.
     executor.convert_to_mzml([str(raw)])
     assert executor.run_topp.call_count == 2
 
@@ -226,3 +321,91 @@ def test_bruker_script_rejects_baf_data(tmp_path):
     assert proc.returncode == 1
     assert "BAF" in proc.stderr and "msconvert" in proc.stderr
     assert not out.exists()
+
+
+def test_raw_files_are_converted_several_at_a_time(tmp_path):
+    raws = []
+    for n in range(6):
+        raw = tmp_path / f"run{n}.raw"
+        raw.write_text("raw")
+        raws.append(str(raw))
+    executor = _executor(tmp_path)
+    executor.conversion_parallel = 4
+
+    def fake_topp(tool, input_output, custom_params={}, tool_instance_name=None):
+        for out in input_output["out"]:
+            Path(out).write_text("converted")
+        return True
+
+    executor.run_topp.side_effect = fake_topp
+    result = executor.convert_to_mzml(["/data/a.mzML", *raws])
+    # One FileConverter call per batch, so its commands run in parallel.
+    sizes = [len(c.args[1]["in"]) for c in executor.run_topp.call_args_list]
+    assert sizes == [4, 2]
+    assert result == ["/data/a.mzML"] + [str(tmp_path / "converted-mzML" / f"run{n}.mzML") for n in range(6)]
+    assert all(Path(p).read_text() == "converted" for p in result[1:])
+
+
+def test_only_files_the_built_in_reader_failed_on_are_retried(tmp_path):
+    raws = []
+    for n in range(3):
+        raw = tmp_path / f"run{n}.raw"
+        raw.write_text("raw")
+        raws.append(str(raw))
+    executor = _executor(tmp_path)
+    executor.thermo_reader_args = MagicMock(return_value={"RawToMzML:reader": "inprocess"})
+    _fileconverter_ini(executor.parameter_manager.ini_dir / "FileConverter.ini", "external,inprocess")
+
+    def fake_topp(tool, input_output, custom_params={}, tool_instance_name=None):
+        failed = []
+        for i, (src, out) in enumerate(zip(input_output["in"], input_output["out"])):
+            if custom_params.get("RawToMzML:reader") == "inprocess" and src.endswith("run1.raw"):
+                failed.append(i)
+                continue
+            Path(out).write_text("converted")
+        executor.failed = failed
+        return not failed
+
+    executor.run_topp.side_effect = fake_topp
+    result = executor.convert_to_mzml(raws)
+    assert result == [str(tmp_path / "converted-mzML" / f"run{n}.mzML") for n in range(3)]
+    calls = executor.run_topp.call_args_list
+    assert [len(c.args[1]["in"]) for c in calls] == [3, 1]
+    assert calls[1].args[1]["in"] == [raws[1]]
+    stamps = [(tmp_path / "converted-mzML" / f".run{n}.mzML.reader").read_text() for n in range(3)]
+    assert stamps == ["inprocess", "fallback:external", "inprocess"]
+
+
+def test_converted_files_are_kept_when_another_file_of_the_batch_fails(tmp_path):
+    raws = []
+    for n in range(3):
+        raw = tmp_path / f"run{n}.raw"
+        raw.write_text("raw")
+        raws.append(str(raw))
+    executor = _executor(tmp_path)
+    executor.thermo_reader_args = MagicMock(return_value={"RawToMzML:reader": "inprocess"})
+    _fileconverter_ini(executor.parameter_manager.ini_dir / "FileConverter.ini", "inprocess")
+    broken = {"run1.raw"}
+
+    def fake_topp(tool, input_output, custom_params={}, tool_instance_name=None):
+        failed = []
+        for i, (src, out) in enumerate(zip(input_output["in"], input_output["out"])):
+            if Path(src).name in broken:
+                failed.append(i)
+                continue
+            Path(out).write_text("converted")
+        executor.failed = failed
+        return not failed
+
+    executor.run_topp.side_effect = fake_topp
+    assert executor.convert_to_mzml(raws) is None
+    out_dir = tmp_path / "converted-mzML"
+    assert (out_dir / "run0.mzML").exists() and (out_dir / "run2.mzML").exists()
+    assert not (out_dir / "run1.mzML").exists()
+
+    # A second start converts only the file that failed
+    broken.clear()
+    executor.run_topp.reset_mock()
+    result = executor.convert_to_mzml(raws)
+    assert result == [str(out_dir / f"run{n}.mzML") for n in range(3)]
+    assert [c.args[1]["in"] for c in executor.run_topp.call_args_list] == [[raws[1]]]
