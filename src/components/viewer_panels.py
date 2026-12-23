@@ -23,7 +23,14 @@ from src.components.factory import (
     create_mirror_plot,
 )
 from src.components.tool_panel import console_panel, operation_panel
-from src.export import export_table_selection, filtered_output_path, peak_window
+from src.export import (
+    export_table_selection,
+    filtered_output_path,
+    intersect_range,
+    peak_window,
+    scans_in_rt_range,
+    zoom_window,
+)
 from src.preprocessing import ensure_chromatogram_input
 from src.preprocessing.features import (
     extract_featurexml_to_parquet,
@@ -342,6 +349,21 @@ def _describe_window(window: Dict[str, Any]) -> str:
     return ", ".join(parts)
 
 
+# State key under which the peak map keeps its zoom (the Heatmap default)
+PEAK_MAP_ZOOM = "heatmap_zoom"
+
+
+def _describe_view(view) -> str:
+    """'RT 10.5 to 12 min, m/z 400 to 450' for a peak map zoom."""
+    rt_range, mz_range = view
+    parts = []
+    if rt_range is not None:
+        parts.append(f"RT {rt_range[0]:.2f} to {rt_range[1]:.2f} min")
+    if mz_range is not None:
+        parts.append(f"m/z {mz_range[0]:.2f} to {mz_range[1]:.2f}")
+    return ", ".join(parts)
+
+
 @st.fragment
 def export(ctx: ViewerContext) -> None:
     """Write a copy of the mzML holding what the Spectra and Peak List tables show."""
@@ -358,21 +380,51 @@ def export(ctx: ViewerContext) -> None:
         metadata = pl.read_parquet(
             ctx.paths["metadata"], columns=["scan_id", "retention_time", "ms_level"]
         )
-        scan_ids = spectra.export_data(state)["scan_id"].to_list()
+        table_scans = spectra.export_data(state)["scan_id"].to_list()
         peak_filters = _pagination_state(peaks, state).get("column_filters", [])
         window = peak_window(peak_filters)
+        peak_list_filters = any(bounds is not None for bounds in window.values())
+
+        # The zoomed peak map can limit the export to the region it shows
+        view = zoom_window(state.get(PEAK_MAP_ZOOM))
+        in_view = False
+        if view is not None:
+            in_view = st.toggle(
+                f"Only the peak map's view ({_describe_view(view)})",
+                key=ctx.key("viewer_export_in_view"),
+                help="Export only the spectra in the RT range of the zoomed peak map and "
+                "only their peaks in its m/z range.",
+            )
+        view_rt, view_mz = view if in_view else (None, None)
+        scan_ids = scans_in_rt_range(metadata, table_scans, view_rt)
+        window["mz"] = intersect_range(window["mz"], view_mz)
 
         summary = f"{len(scan_ids):,} of {metadata.height:,} spectra"
-        if len(scan_ids) < metadata.height:
-            summary += " (the rows of the Spectra table)"
+        sources = []
+        if len(table_scans) < metadata.height:
+            sources.append("the rows of the Spectra table")
+        if view_rt is not None:
+            sources.append("the RT range of the peak map")
+        if sources:
+            summary += f" ({' in '.join(sources)})"
         described = _describe_window(window)
-        summary += (
-            f", peaks with {described} (the Peak List filters)." if described else ", all peaks."
-        )
+        if described:
+            origin = " and ".join(
+                part
+                for part, used in (
+                    ("the Peak List filters", peak_list_filters),
+                    ("the peak map's m/z range", view_mz is not None),
+                )
+                if used
+            )
+            summary += f", peaks with {described} ({origin})."
+        else:
+            summary += ", all peaks."
         st.markdown(f"**Exports** {summary}")
         st.caption(
             "Filter the Spectra table (RT, MS level, precursor m/z, ...) and the m/z and "
-            "intensity columns of the Peak List to change what is exported."
+            "intensity columns of the Peak List, or zoom the peak map, to change what is "
+            "exported."
         )
 
         out_path = filtered_output_path(ctx.workspace, ctx.selected_file)
@@ -383,7 +435,8 @@ def export(ctx: ViewerContext) -> None:
             with st.spinner("Filtering..."):
                 try:
                     backend = export_table_selection(
-                        ctx.selected_file, out_path, metadata, scan_ids, peak_filters
+                        ctx.selected_file, out_path, metadata, scan_ids, peak_filters,
+                        mz_range=view_mz,
                     )
                     st.session_state[result_key] = {"ok": True, "backend": backend}
                 except (ValueError, RuntimeError) as err:

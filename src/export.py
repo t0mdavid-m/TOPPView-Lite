@@ -2,7 +2,9 @@
 
 What is exported follows the viewer's tables: the spectra are the rows the
 Spectra table shows after its column filters, and the m/z and intensity window
-comes from the column filters of the Peak List table.
+comes from the column filters of the Peak List table. Optionally the export is
+limited to what the zoomed peak map shows: its RT range picks spectra and its
+m/z range narrows the peak window.
 
 Uses the TOPP tool FileFilter when it is on PATH (the full Docker image and the
 Windows installer ship it) and the table filters come down to an RT range and a
@@ -210,6 +212,61 @@ def peak_window(column_filters: Sequence[dict[str, Any]]) -> dict[str, Optional[
     }
 
 
+def zoom_window(zoom: Any) -> Optional[Tuple[Optional[Range], Optional[Range]]]:
+    """The RT (minutes) and m/z range of a stored peak map zoom.
+
+    ``zoom`` is the value the peak map keeps under its zoom identifier,
+    ``{"xRange": [lo, hi], "yRange": [lo, hi]}`` or ``{"x": ..., "y": ...}``
+    (x is RT, y is m/z). Returns ``(rt_range, mz_range)``, an axis not zoomed
+    being ``None``, or ``None`` for the full view.
+    """
+    if not isinstance(zoom, dict):
+        return None
+
+    def _axis(name: str) -> Optional[Range]:
+        value = zoom.get(name, zoom.get(f"{name}Range"))
+        if not isinstance(value, (list, tuple)) or len(value) != 2:
+            return None
+        try:
+            lo, hi = float(value[0]), float(value[1])
+        except (TypeError, ValueError):
+            return None
+        if not (np.isfinite(lo) and np.isfinite(hi)) or lo == hi:
+            return None
+        return (min(lo, hi), max(lo, hi))
+
+    rt_range, mz_range = _axis("x"), _axis("y")
+    if rt_range is None and mz_range is None:
+        return None
+    return rt_range, mz_range
+
+
+def scans_in_rt_range(
+    metadata: pl.DataFrame, scan_ids: Iterable[int], rt_range: Optional[Range]
+) -> list:
+    """The spectra of ``scan_ids`` whose RT (minutes) lies in ``rt_range``."""
+    scan_ids = sorted({int(s) for s in scan_ids})
+    if rt_range is None:
+        return scan_ids
+    lo, hi = rt_range
+    inside = metadata.filter(
+        pl.col("scan_id").is_in(scan_ids)
+        & pl.col("retention_time").cast(pl.Float64).is_between(lo, hi)
+    )
+    return sorted(int(s) for s in inside["scan_id"].to_list())
+
+
+def intersect_range(a: Optional[Range], b: Optional[Range]) -> Optional[Range]:
+    """The part two ranges share; a bound of ``None`` is open. ``None`` if neither limits."""
+    if a is None:
+        return b
+    if b is None:
+        return a
+    los = [v for v in (a[0], b[0]) if v is not None]
+    his = [v for v in (a[1], b[1]) if v is not None]
+    return (max(los) if los else None, min(his) if his else None)
+
+
 def filefilter_equivalent(
     metadata: pl.DataFrame, scan_ids: Iterable[int]
 ) -> Optional[Tuple[Optional[Range], list]]:
@@ -251,16 +308,22 @@ def export_table_selection(
     scan_ids: Iterable[int],
     peak_filters: Sequence[dict[str, Any]] = (),
     use_topp: Optional[bool] = None,
+    mz_range: Optional[Range] = None,
 ) -> str:
     """Export the spectra ``scan_ids`` with the Peak List's m/z and intensity window.
 
+    ``mz_range`` (e.g. the zoomed peak map's) narrows that m/z window further.
     FileFilter is used when it is on PATH (or ``use_topp`` is true) and the
     selection is an RT range over some MS levels; otherwise pyOpenMS.
     """
     scan_ids = sorted({int(s) for s in scan_ids})
     if not scan_ids:
-        raise ValueError("The Spectra table's filters leave no spectra to export.")
+        raise ValueError("The filters leave no spectra to export.")
     window = peak_window(peak_filters)
+    window["mz"] = intersect_range(window["mz"], mz_range)
+    lo, hi = window["mz"] or (None, None)
+    if lo is not None and hi is not None and lo > hi:
+        raise ValueError("The m/z filters leave no peaks to export.")
 
     if use_topp is None:
         use_topp = shutil.which("FileFilter") is not None

@@ -187,3 +187,49 @@ def test_filefilter_selection_matches_pyopenms(small_mzml, tmp_path):
     topp, py = _load(tmp_path / "t.mzML"), _load(tmp_path / "p.mzML")
     assert [s.getRT() for s in topp] == [s.getRT() for s in py] == [20.0, 30.0, 40.0]
     assert [s.get_peaks()[0].tolist() for s in topp] == [s.get_peaks()[0].tolist() for s in py]
+
+
+from src.export import intersect_range, scans_in_rt_range, zoom_window
+
+
+def test_zoom_window_reads_both_spellings():
+    assert zoom_window(None) is None
+    assert zoom_window({}) is None
+    assert zoom_window({"xRange": [2.0, 1.0], "yRange": [400, 500]}) == ((1.0, 2.0), (400.0, 500.0))
+    assert zoom_window({"x": [0.2, 0.5]}) == ((0.2, 0.5), None)
+    # unreadable or empty axes are the full view
+    assert zoom_window({"x": [1.0, 1.0], "y": ["a", 3]}) is None
+
+
+def test_scans_in_rt_range_keeps_table_rows_inside():
+    meta = _metadata()
+    assert scans_in_rt_range(meta, [1, 2, 3, 4], None) == [1, 2, 3, 4]
+    # RT 25..45 s in minutes: scans 3 and 4; scan 5 is not a table row
+    assert scans_in_rt_range(meta, [1, 2, 3, 4, 6], (25 / 60, 45 / 60)) == [3, 4]
+
+
+def test_intersect_range_with_open_bounds():
+    assert intersect_range(None, (1.0, 2.0)) == (1.0, 2.0)
+    assert intersect_range((None, 300.0), (250.0, 450.0)) == (250.0, 300.0)
+    assert intersect_range((200.0, None), None) == (200.0, None)
+
+
+def test_table_selection_narrowed_to_peak_map_mz(small_mzml, tmp_path):
+    out = tmp_path / "view.mzML"
+    export_table_selection(
+        small_mzml, out, _metadata(), [3, 4],
+        [{"field": "mass", "type": "<=", "value": 450}], use_topp=False,
+        mz_range=(250.0, 600.0),
+    )
+    spectra = _load(out)
+    assert [s.getRT() for s in spectra] == [30.0, 40.0]
+    assert all(s.get_peaks()[0].tolist() == [300.0, 400.0] for s in spectra)
+
+
+def test_table_selection_rejects_disjoint_mz(small_mzml, tmp_path):
+    with pytest.raises(ValueError, match="no peaks"):
+        export_table_selection(
+            small_mzml, tmp_path / "o.mzML", _metadata(), [3],
+            [{"field": "mass", "type": "<=", "value": 200}], use_topp=False,
+            mz_range=(300.0, 400.0),
+        )
