@@ -4,6 +4,7 @@ The template's ``test_gui.py`` launches the template's demo pages, which this
 app does not ship, so this module covers the app's own pages instead.
 """
 import json
+from pathlib import Path
 
 import pytest
 from streamlit.testing.v1 import AppTest
@@ -13,7 +14,7 @@ from streamlit.testing.v1 import AppTest
     "page", ["content/welcome.py", "content/upload.py", "content/viewer.py", "content/layout.py", "content/tools.py"]
 )
 def test_page_renders(page, tmp_path):
-    at = AppTest.from_file(page)
+    at = AppTest.from_file(str(Path(page).resolve()))
     with open("settings.json", "r") as f:
         at.session_state.settings = json.load(f)
     at.session_state.settings["test"] = True
@@ -31,7 +32,7 @@ def test_tools_console_only_in_local_app(online, has_console, tmp_path, monkeypa
     import shutil
     from pathlib import Path
 
-    at = AppTest.from_file("content/tools.py")
+    at = AppTest.from_file(str(Path("content/tools.py").resolve()))
     with open("settings.json", "r") as f:
         at.session_state.settings = json.load(f)
     at.session_state.settings["test"] = True
