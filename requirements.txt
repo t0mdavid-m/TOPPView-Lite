@@ -132,7 +132,7 @@ typing-extensions==4.16.0
     #   streamlit
 tzdata==2026.6
     # via pandas
-urllib3==2.8.0
+urllib3==2.8.1
     # via requests
 watchdog==6.0.0
     # via streamlit
