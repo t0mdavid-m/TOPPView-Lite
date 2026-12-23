@@ -302,3 +302,21 @@ class TestReconstructIdComponents:
         # Check SequenceView
         sv_call = mock_sv.call_args
         assert "myfile_sequence_view" in sv_call.kwargs.get('cache_id', '')
+
+
+@patch('src.components.factory.Heatmap')
+def test_one_peak_map_per_faims_cv(mock_heatmap, tmp_path):
+    from src.components.factory import create_faims_peak_maps, faims_cv_label
+
+    inputs = [tmp_path / "a.parquet", tmp_path / "b.parquet"]
+    maps = create_faims_peak_maps(inputs, [-40.0, -55.5], str(tmp_path), "run")
+
+    assert [cv for cv, _ in maps] == [-40.0, -55.5]
+    calls = [c.kwargs for c in mock_heatmap.call_args_list]
+    assert [c["cache_id"] for c in calls] == ["run_faims_peak_map_0", "run_faims_peak_map_1"]
+    assert [c["data_path"] for c in calls] == [str(p) for p in inputs]
+    assert [c["title"] for c in calls] == ["CV -40 V", "CV -55.5 V"]
+    # A click selects the spectrum, as in the peak map; no CV filter on a map of one CV
+    assert all(c["interactivity"] == {"spectrum": "scan_id", "peak": "peak_id"} for c in calls)
+    assert all("filters" not in c for c in calls)
+    assert faims_cv_label(-40.0) == "CV -40 V"

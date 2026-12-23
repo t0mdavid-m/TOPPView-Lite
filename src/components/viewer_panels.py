@@ -19,12 +19,15 @@ from openms_insight import StateManager
 from src.components.factory import (
     MIRROR_BOTTOM_IDENTIFIER,
     create_chromatogram_components,
+    create_faims_peak_maps,
     create_feature_table,
     create_mirror_plot,
+    faims_cv_label,
 )
 from src.components.tool_panel import console_panel, operation_panel
 from src.export import export_table_selection, filtered_output_path, peak_window
 from src.preprocessing import ensure_chromatogram_input
+from src.preprocessing.component_inputs import ensure_faims_peak_map_inputs, faims_cvs
 from src.preprocessing.features import (
     extract_featurexml_to_parquet,
     feature_cache_is_valid,
@@ -34,10 +37,11 @@ from src.preprocessing.features import (
 from src.preprocessing.mirror import ensure_mirror_input
 
 # name -> label, group, and when the component is offered ("always", "ids",
-# "im", "features"). The names are stored in saved layouts: do not rename.
+# "im", "faims", "features"). The names are stored in saved layouts: do not rename.
 CATALOG: List[Dict[str, Any]] = [
     {"name": "chromatogram", "label": "TIC / BPC", "group": "Plots", "needs": "always"},
     {"name": "peak_map", "label": "Peak map", "group": "Plots", "needs": "always"},
+    {"name": "faims_peak_maps", "label": "Peak map per CV", "group": "Plots", "needs": "faims"},
     {"name": "spectrum", "label": "Spectrum", "group": "Plots", "needs": "always"},
     {"name": "spectra_table", "label": "Spectra table", "group": "Tables", "needs": "always"},
     {"name": "peak_list", "label": "Peak list", "group": "Tables", "needs": "always"},
@@ -54,6 +58,7 @@ DEFAULT_LAYOUT: List[List[str]] = [
     ["im_table"],
     ["chromatogram"],
     ["peak_map"],
+    ["faims_peak_maps"],
     ["spectra_table", "peak_list"],
     ["spectrum"],
     ["sequence_view"],
@@ -65,6 +70,7 @@ DEFAULT_LAYOUT: List[List[str]] = [
 _NEEDS_NOTE = {
     "ids": "when an idXML matches the mzML",
     "im": "for ion mobility data",
+    "faims": "for FAIMS data with several CVs",
     "features": "when a featureXML matches the mzML",
 }
 
@@ -121,6 +127,10 @@ class ViewerContext:
     def has_im(self) -> bool:
         return self.ms_components.get("im_table") is not None
 
+    @property
+    def has_faims(self) -> bool:
+        return bool(faims_cvs(self.im_info))
+
 
 def available_catalog(ctx: ViewerContext) -> List[Dict[str, Any]]:
     """The catalog entries this file can show."""
@@ -128,6 +138,7 @@ def available_catalog(ctx: ViewerContext) -> List[Dict[str, Any]]:
         "always": True,
         "ids": ctx.has_ids,
         "im": ctx.has_im,
+        "faims": ctx.has_faims,
         "features": ctx.featurexml_path is not None,
     }
     return [e for e in CATALOG if have[e["needs"]]]
@@ -157,6 +168,50 @@ def peak_map(ctx: ViewerContext) -> None:
     ctx.ms_components["heatmap"](
         key=f"{ctx.file_key}_heatmap", state_manager=ctx.state_manager, height=400
     )
+
+
+FAIMS_MAPS_PER_ROW = 3
+
+
+def faims_peak_maps(ctx: ViewerContext) -> None:
+    """One peak map per FAIMS compensation voltage, side by side.
+
+    They follow the peak map's zoom. A click on a peak shows its spectrum;
+    the button below a map shows only that CV in the other panels.
+    """
+    cvs = faims_cvs(ctx.im_info)
+    inputs = ensure_faims_peak_map_inputs(ctx.paths, ctx.im_info)
+    maps = create_faims_peak_maps(inputs, cvs, ctx.cache_path, ctx.file_id)
+    shown = ctx.state_manager.get_selection("im_dimension")
+    st.caption(
+        "One peak map per compensation voltage, zoomed like the peak map. "
+        "Click a peak to show its spectrum."
+    )
+    for start in range(0, len(maps), FAIMS_MAPS_PER_ROW):
+        columns = st.columns(FAIMS_MAPS_PER_ROW)
+        for im_id, (column, (cv, heatmap)) in enumerate(
+            zip(columns, maps[start:start + FAIMS_MAPS_PER_ROW]), start=start
+        ):
+            with column:
+                heatmap(
+                    key=f"{ctx.file_key}_faims_peak_map_{im_id}",
+                    state_manager=ctx.state_manager,
+                    height=320,
+                )
+                picked = shown == im_id
+                label = (
+                    f"Showing only {faims_cv_label(cv)}" if picked
+                    else f"Show only {faims_cv_label(cv)}"
+                )
+                if st.button(
+                    label,
+                    key=ctx.key(f"viewer_faims_only_{im_id}"),
+                    type="primary" if picked else "secondary",
+                    help="Click again to show every CV in the other panels.",
+                    width="stretch",
+                ):
+                    ctx.state_manager.set_selection("im_dimension", None if picked else im_id)
+                    st.rerun()
 
 
 def spectra_table(ctx: ViewerContext) -> None:
@@ -405,6 +460,7 @@ def export(ctx: ViewerContext) -> None:
 PANELS: Dict[str, Callable[[ViewerContext], None]] = {
     "chromatogram": chromatogram,
     "peak_map": peak_map,
+    "faims_peak_maps": faims_peak_maps,
     "spectrum": spectrum,
     "spectra_table": spectra_table,
     "peak_list": peak_list,
