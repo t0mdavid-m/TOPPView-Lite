@@ -302,3 +302,30 @@ class TestReconstructIdComponents:
         # Check SequenceView
         sv_call = mock_sv.call_args
         assert "myfile_sequence_view" in sv_call.kwargs.get('cache_id', '')
+
+
+class TestMirrorStyling:
+    """The mirror view dots the theoretical ions the spectrum does not match."""
+
+    def test_theoretical_unmatched_ions_dotted(self):
+        from src.components.factory import mirror_styling
+
+        styling = mirror_styling()
+        assert styling["bottomUnhighlightedDash"] == "dot"
+        # The experimental half keeps solid sticks.
+        assert "topUnhighlightedDash" not in styling
+
+    def test_keeps_spectrum_colors(self):
+        from src.common.plot_style import spectrum_styling
+        from src.components.factory import mirror_styling
+
+        styling = mirror_styling()
+        for key, value in spectrum_styling().items():
+            assert styling[key] == value
+
+    @patch('src.components.factory.MirrorPlot')
+    def test_mirror_plot_gets_the_styling(self, mock_mirror, tmp_path):
+        from src.components.factory import create_mirror_plot, mirror_styling
+
+        create_mirror_plot(tmp_path / "mirror.parquet", str(tmp_path), file_id="f")
+        assert mock_mirror.call_args.kwargs["styling"] == mirror_styling()

@@ -532,6 +532,16 @@ def reconstruct_id_components(
     }
 
 
+def mirror_styling() -> dict:
+    """Styling of the mirror view: theoretical ions the spectrum lacks are dotted.
+
+    Matched ions stay solid and colored, so the unmatched ones of the theoretical
+    half no longer look like matches at a glance. An openms-insight without the
+    ``bottomUnhighlightedDash`` key ignores it and draws them solid.
+    """
+    return spectrum_styling(bottomUnhighlightedDash="dot")
+
+
 def create_mirror_plot(
     mirror_parquet: Path,
     cache_path: str,
@@ -562,5 +572,5 @@ def create_mirror_plot(
         title_bottom="Theoretical (b/y ions)",
         x_label="m/z",
         y_label="Intensity",
-        styling=spectrum_styling(),
+        styling=mirror_styling(),
     )
