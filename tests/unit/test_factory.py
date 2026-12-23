@@ -13,7 +13,7 @@ class TestCreateMsComponents:
 
     @patch('src.components.factory.Table')
     @patch('src.components.factory.LinePlot')
-    @patch('src.components.factory.Heatmap')
+    @patch('src.components.factory.PeakMap')
     def test_returns_all_expected_components(self, mock_heatmap, mock_lineplot, mock_table, populated_cache, sample_im_info_none):
         """Test that all MS components are returned."""
         from src.components.factory import create_ms_components
@@ -36,7 +36,7 @@ class TestCreateMsComponents:
 
     @patch('src.components.factory.Table')
     @patch('src.components.factory.LinePlot')
-    @patch('src.components.factory.Heatmap')
+    @patch('src.components.factory.PeakMap')
     def test_im_table_is_none_without_im_data(self, mock_heatmap, mock_lineplot, mock_table, populated_cache, sample_im_info_none):
         """Test that im_table is None when no IM data present."""
         from src.components.factory import create_ms_components
@@ -55,7 +55,7 @@ class TestCreateMsComponents:
 
     @patch('src.components.factory.Table')
     @patch('src.components.factory.LinePlot')
-    @patch('src.components.factory.Heatmap')
+    @patch('src.components.factory.PeakMap')
     def test_creates_table_with_correct_cache_id(self, mock_heatmap, mock_lineplot, mock_table, populated_cache, sample_im_info_none):
         """Test that Table is created with correct cache_id prefix."""
         from src.components.factory import create_ms_components
@@ -79,7 +79,7 @@ class TestCreateMsComponents:
 
     @patch('src.components.factory.Table')
     @patch('src.components.factory.LinePlot')
-    @patch('src.components.factory.Heatmap')
+    @patch('src.components.factory.PeakMap')
     def test_heatmap_uses_data_path(self, mock_heatmap, mock_lineplot, mock_table, populated_cache, sample_im_info_none):
         """Test that Heatmap is created with data_path for subprocess preprocessing."""
         from src.components.factory import create_ms_components
@@ -94,9 +94,12 @@ class TestCreateMsComponents:
             file_id="test"
         )
 
-        # Check Heatmap was called with data_path
+        # Check the peak map was called with data_path
         heatmap_call = mock_heatmap.call_args
         assert 'data_path' in heatmap_call.kwargs
+        # A PeakMap (its toolbar draws the zoomed points in 3D), with its own cache id
+        assert heatmap_call.kwargs['cache_id'].endswith('peaks_peak_map')
+        assert heatmap_call.kwargs['z_label'] == 'Intensity'
 
 
 class TestCreateIdComponents:
@@ -203,7 +206,7 @@ class TestReconstructMsComponents:
 
     @patch('src.components.factory.Table')
     @patch('src.components.factory.LinePlot')
-    @patch('src.components.factory.Heatmap')
+    @patch('src.components.factory.PeakMap')
     def test_reconstructs_with_cache_only(self, mock_heatmap, mock_lineplot, mock_table):
         """Test that components are reconstructed with only cache_id and cache_path."""
         from src.components.factory import reconstruct_ms_components
@@ -231,7 +234,7 @@ class TestReconstructMsComponents:
 
     @patch('src.components.factory.Table')
     @patch('src.components.factory.LinePlot')
-    @patch('src.components.factory.Heatmap')
+    @patch('src.components.factory.PeakMap')
     def test_reconstructs_im_table_when_multiple_dimensions(self, mock_heatmap, mock_lineplot, mock_table):
         """Test that IM table is reconstructed when num_im_dimensions > 1."""
         from src.components.factory import reconstruct_ms_components
@@ -246,7 +249,7 @@ class TestReconstructMsComponents:
 
     @patch('src.components.factory.Table')
     @patch('src.components.factory.LinePlot')
-    @patch('src.components.factory.Heatmap')
+    @patch('src.components.factory.PeakMap')
     def test_no_im_table_with_single_dimension(self, mock_heatmap, mock_lineplot, mock_table):
         """Test that IM table is not reconstructed when only one dimension."""
         from src.components.factory import reconstruct_ms_components
