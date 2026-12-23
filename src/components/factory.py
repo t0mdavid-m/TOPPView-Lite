@@ -11,6 +11,7 @@ from typing import Dict, Optional, Any
 import polars as pl
 from openms_insight import Table, LinePlot, Heatmap, SequenceView, MirrorPlot, SeriesPlot
 from src.common.plot_style import spectrum_styling
+from src.components.feature_filters import feature_table_filters
 
 # Identifier the viewer keeps equal to "identification" for the mirror's bottom half.
 # MirrorPlot needs disjoint identifiers for its two halves.
@@ -353,6 +354,10 @@ def create_id_components(
     }
 
 
+# Cache id of the features table; a change of its options needs a new one
+FEATURE_TABLE_ID = "feature_table_v2"
+
+
 def create_feature_table(
     feature_parquet: str,
     cache_path: str,
@@ -375,7 +380,7 @@ def create_feature_table(
         "formatterParams": {"precision": precision, "symbol": ""},
     }
     return Table(
-        cache_id=f"{prefix}feature_table",
+        cache_id=f"{prefix}{FEATURE_TABLE_ID}",
         data_path=feature_parquet,
         cache_path=cache_path,
         regenerate_cache=regenerate_cache,
@@ -400,6 +405,7 @@ def create_feature_table(
             {"field": "apex_scan_id", "title": "Apex scan", "sorter": "number"},
         ],
         hidden_columns=["rt_start", "rt_end", "mz_start", "mz_end", "apex_scan_id"],
+        **feature_table_filters(),
         title="Features",
         index_field="feature_id",
         go_to_fields=["feature_id"],
