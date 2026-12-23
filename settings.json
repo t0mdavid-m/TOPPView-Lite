@@ -21,10 +21,14 @@
         "matomo": {
             "enabled": true,
             "url": "https://cdn.matomo.cloud/openms.matomo.cloud",
-            "tag": "yDGK8bfY"
+            "tag": "yDGK8bfY",
+            "track_downloads": true
         }
     },
     "contributors": {
+        "enabled": true
+    },
+    "captcha": {
         "enabled": true
     },
     "online_deployment": false,
@@ -61,6 +65,12 @@
         "local": "auto",
         "online": "auto"
     },
+    "preload": [
+        "polars",
+        "pandas",
+        "pyopenms",
+        "openms_insight"
+    ],
     "data_import": {
         "enabled": true,
         "max_download_gb_online": 50,

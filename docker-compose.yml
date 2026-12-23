@@ -3,11 +3,17 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-      args:
-        GITHUB_TOKEN: ${GITHUB_TOKEN}
+      # Optional: GITHUB_TOKEN in the environment lets the build bundle the
+      # latest release's Windows installer. It is passed as a build secret,
+      # so it is not stored in the image.
+      secrets:
+        - github_token
     image: toppview-lite
     container_name: toppview-lite
     restart: always
+    depends_on:
+      own-workspaces:
+        condition: service_completed_successfully
     ports:
       - 8501:8501
       # The sync service below shares this container's network, so its port
@@ -25,5 +31,58 @@ services:
       # Number of Streamlit server instances (default: 1 = no load balancer).
       # Set to >1 to enable nginx load balancing across multiple Streamlit instances.
       - STREAMLIT_SERVER_COUNT=10
+      # The sync service below; with STREAMLIT_SERVER_COUNT > 1 the bundled
+      # nginx proxies /sync/ to it.
+      - SYNC_UPSTREAM=127.0.0.1:8502
+      # With the data mount above, name its host folder so the upload page
+      # can show users where to put their files:
+      # - LOCAL_DATA_HOST_DIR=/path/on/host
+  # Workspace sync service for the desktop app (workspace_sync in
+  # settings.json), in its own container so large transfers neither compete
+  # with the app nor break when it restarts. Same image, same workspaces
+  # volume. Put it behind the same reverse proxy as the app at /sync/, or set
+  # workspace_sync.public_url to wherever it is reachable. It shares the app
+  # container's network namespace to reach the Redis queue that container
+  # runs on localhost: the desktop app starts workflow runs through it.
+  sync:
+    image: toppview-lite
+    container_name: toppview-lite-sync
+    restart: always
+    depends_on:
+      toppview-lite:
+        condition: service_started
+      own-workspaces:
+        condition: service_completed_successfully
+    entrypoint: ["/bin/bash", "-c", "source /root/miniforge3/bin/activate streamlit-env && exec python -m src.sync.server --port 8502"]
+    network_mode: "service:toppview-lite"
+    environment:
+      - REDIS_URL=redis://localhost:6379/0
+    volumes:
+      - workspaces-toppview-lite:/workspaces-streamlit-template
+  # The image runs as an unprivileged user, uid 1000. A volume made by an
+  # earlier image, which ran as root, holds files owned by root; this one-off
+  # container hands them to uid 1000 before the app starts, and once the top
+  # folder is uid 1000's, every later start only checks it. The only container
+  # that runs as root, with no rights but changing owners.
+  own-workspaces:
+    image: toppview-lite
+    user: "0:0"
+    restart: "no"
+    cap_drop: ["ALL"]
+    cap_add: ["CHOWN", "DAC_OVERRIDE", "FOWNER"]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        root=/workspaces-streamlit-template
+        [ "$$(stat -c %u "$$root")" = 1000 ] && exit 0
+        find "$$root" -mindepth 1 ! -uid 1000 -exec chown -h 1000:1000 {} + || exit 1
+        chown 1000:1000 "$$root"
+    volumes:
+      - workspaces-toppview-lite:/workspaces-streamlit-template
+secrets:
+  github_token:
+    environment: GITHUB_TOKEN
+
 volumes:
   workspaces-toppview-lite:
