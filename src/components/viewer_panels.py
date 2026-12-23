@@ -7,6 +7,7 @@ placed. A panel draws itself from ``ViewerContext`` and never assumes another
 panel was drawn before it.
 """
 
+import inspect
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -27,6 +28,7 @@ from src.export import export_table_selection, filtered_output_path, peak_window
 from src.preprocessing import ensure_chromatogram_input
 from src.preprocessing.features import (
     extract_featurexml_to_parquet,
+    ensure_feature_hulls,
     feature_cache_is_valid,
     find_matching_featurexml,
     get_feature_cache_paths,
@@ -193,6 +195,14 @@ def _show_selected_feature(ctx: ViewerContext, feature_paths: dict) -> None:
         st.rerun()
 
 
+def _boxes_take_outlines(heatmap: Any) -> bool:
+    """Whether the installed Heatmap draws a shape per box (``outline_column``)."""
+    try:
+        return "outline_column" in inspect.signature(heatmap.set_boxes).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 def peak_map(ctx: ViewerContext) -> None:
     """MS1 peak map. With a matching featureXML, its features are drawn as boxes
     (RT and m/z extent of their mass traces); clicking inside one selects it."""
@@ -200,6 +210,7 @@ def peak_map(ctx: ViewerContext) -> None:
     # Heatmap.set_boxes() arrived after openms-insight 0.4.0
     can_draw = hasattr(heatmap, "set_boxes")
     boxes = None
+    outline: Dict[str, str] = {}
     if can_draw and ctx.featurexml_path is not None and st.toggle(
         "Show features", value=True, key=ctx.key("viewer_peak_map_features")
     ):
@@ -211,6 +222,16 @@ def peak_map(ctx: ViewerContext) -> None:
             .sort("intensity", descending=True)
             .collect()
         )
+        if _boxes_take_outlines(heatmap) and st.toggle(
+            "Convex hulls",
+            value=True,
+            key=ctx.key("viewer_peak_map_hulls"),
+            help="Draw each feature as the convex hulls of its mass traces "
+            "instead of one rectangle.",
+        ):
+            hulls = pl.read_parquet(ensure_feature_hulls(ctx.featurexml_path, feature_paths))
+            boxes = boxes.join(hulls, on="feature_id", how="left")
+            outline = {"outline_column": "hulls"}
         _show_selected_feature(ctx, feature_paths)
     if can_draw:
         heatmap.set_boxes(
@@ -220,6 +241,7 @@ def peak_map(ctx: ViewerContext) -> None:
             id_column="feature_id",
             selection="feature",
             label="Features",
+            **outline,
         )
     heatmap(key=f"{ctx.file_key}_heatmap", state_manager=ctx.state_manager, height=400)
 

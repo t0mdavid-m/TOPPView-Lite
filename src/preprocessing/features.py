@@ -36,12 +36,50 @@ def get_feature_cache_paths(workspace: Path, featurexml_path: Path) -> dict:
     return {
         "features": cache_dir / "features.parquet",
         "feature_info": cache_dir / "feature_info.json",
+        "hulls": cache_dir / "feature_hulls.parquet",
     }
 
 
 def feature_cache_is_valid(featurexml_path: Path, feature_paths: dict) -> bool:
     target = feature_paths["features"]
     return target.exists() and target.stat().st_mtime >= Path(featurexml_path).stat().st_mtime
+
+
+def load_feature_hulls(featurexml_path: Path) -> pl.DataFrame:
+    """The convex hulls of each feature (one per mass trace), RT in minutes.
+
+    One row per feature: ``feature_id`` (its index, as in ``load_features``)
+    and ``hulls``, a list of polygons, each a flat list
+    ``[rt0, mz0, rt1, mz1, ...]``. A feature without hulls gets an empty list.
+    """
+    feature_map = FeatureMap()
+    FeatureXMLFile().load(str(Path(featurexml_path).resolve()), feature_map)
+    ids, hulls = [], []
+    for index, feature in enumerate(feature_map):
+        polygons = []
+        for hull in feature.getConvexHulls():
+            points = np.asarray(hull.getHullPoints(), dtype=float)
+            if len(points) < 3:
+                continue
+            points = points.copy()
+            points[:, 0] /= 60.0
+            polygons.append(points.ravel().tolist())
+        ids.append(index)
+        hulls.append(polygons)
+    return pl.DataFrame(
+        {"feature_id": ids, "hulls": hulls},
+        schema={"feature_id": pl.Int64, "hulls": pl.List(pl.List(pl.Float64))},
+    )
+
+
+def ensure_feature_hulls(featurexml_path: Path, feature_paths: dict) -> Path:
+    """Write the features' hulls next to their table on first use (or when the
+    featureXML is newer) and return the parquet's path."""
+    target = feature_paths["hulls"]
+    if not (target.exists() and target.stat().st_mtime >= Path(featurexml_path).stat().st_mtime):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        load_feature_hulls(featurexml_path).write_parquet(target)
+    return target
 
 
 def load_features(featurexml_path: Path) -> pl.DataFrame:
