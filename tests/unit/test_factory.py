@@ -302,3 +302,55 @@ class TestReconstructIdComponents:
         # Check SequenceView
         sv_call = mock_sv.call_args
         assert "myfile_sequence_view" in sv_call.kwargs.get('cache_id', '')
+
+
+class _OverviewHeatmap:
+    """Stands in for a Heatmap that offers the whole-map overview."""
+
+    calls = []
+
+    def __init__(self, cache_id=None, cache_path=None, overview=False, **kwargs):
+        type(self).calls.append({"cache_id": cache_id, "overview": overview, **kwargs})
+
+
+class _PlainHeatmap:
+    """Stands in for a Heatmap of an openms-insight without the overview."""
+
+    calls = []
+
+    def __init__(self, cache_id=None, cache_path=None, **kwargs):
+        type(self).calls.append({"cache_id": cache_id, **kwargs})
+
+
+class TestPeakMapOverview:
+    """The peak map shows the whole map while zoomed, where Insight offers it."""
+
+    @patch('src.components.factory.Table')
+    @patch('src.components.factory.LinePlot')
+    def test_overview_on_build_and_reconstruction(self, mock_lineplot, mock_table, populated_cache, sample_im_info_none):
+        from src.components.factory import create_ms_components, reconstruct_ms_components
+        from src.preprocessing.component_inputs import create_component_inputs
+
+        create_component_inputs(populated_cache)
+        _OverviewHeatmap.calls = []
+        with patch('src.components.factory.Heatmap', _OverviewHeatmap):
+            create_ms_components(populated_cache, sample_im_info_none, file_id="test")
+            reconstruct_ms_components(cache_path="/c", file_id="test", num_im_dimensions=0)
+
+        assert len(_OverviewHeatmap.calls) == 2
+        assert all(call["overview"] is True for call in _OverviewHeatmap.calls)
+
+    @patch('src.components.factory.Table')
+    @patch('src.components.factory.LinePlot')
+    def test_no_overview_argument_for_older_insight(self, mock_lineplot, mock_table, populated_cache, sample_im_info_none):
+        from src.components.factory import create_ms_components, reconstruct_ms_components
+        from src.preprocessing.component_inputs import create_component_inputs
+
+        create_component_inputs(populated_cache)
+        _PlainHeatmap.calls = []
+        with patch('src.components.factory.Heatmap', _PlainHeatmap):
+            create_ms_components(populated_cache, sample_im_info_none, file_id="test")
+            reconstruct_ms_components(cache_path="/c", file_id="test", num_im_dimensions=0)
+
+        assert len(_PlainHeatmap.calls) == 2
+        assert all("overview" not in call for call in _PlainHeatmap.calls)

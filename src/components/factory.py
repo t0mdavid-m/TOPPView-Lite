@@ -5,6 +5,7 @@ using the openms_insight patterns including cache reconstruction and
 LinePlot.from_sequence_view() for linked annotated spectrum display.
 """
 
+import inspect
 from pathlib import Path
 from typing import Dict, Optional, Any
 
@@ -21,6 +22,18 @@ MIRROR_BOTTOM_IDENTIFIER = "mirror_identification"
 # AttributeError. Remove once a release with t0mdavid-m/OpenMS-Insight#25 is required.
 if not hasattr(SequenceView, "_get_render_key"):
     SequenceView._get_render_key = lambda self: None
+
+
+def peak_map_options() -> Dict[str, Any]:
+    """Render options of the peak map that the installed openms-insight offers.
+
+    ``overview``: while the peak map is zoomed, a small picture of the whole map
+    with the zoomed region framed, which moves the zoom on a click or drag.
+    Render-time only, so it is passed when building and when reconstructing.
+    """
+    if "overview" in inspect.signature(Heatmap.__init__).parameters:
+        return {"overview": True}
+    return {}
 
 
 def create_ms_components(
@@ -186,6 +199,7 @@ def create_ms_components(
         y_label="m/z",
         min_points=20000,
         colorscale="Portland",
+        **peak_map_options(),
     )
 
     return {
@@ -484,7 +498,9 @@ def reconstruct_ms_components(
     spectra_table = Table(cache_id=f"{prefix}spectra_table", cache_path=cache_path)
     peaks_table = Table(cache_id=f"{prefix}peaks_table", cache_path=cache_path)
     spectrum_plot = LinePlot(cache_id=f"{prefix}spectrum_plot", cache_path=cache_path)
-    heatmap = Heatmap(cache_id=f"{prefix}peaks_heatmap", cache_path=cache_path)
+    heatmap = Heatmap(
+        cache_id=f"{prefix}peaks_heatmap", cache_path=cache_path, **peak_map_options()
+    )
 
     return {
         "im_table": im_table,
